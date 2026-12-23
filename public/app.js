@@ -1,0 +1,810 @@
+(function () {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ICON = {
+  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', todo: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  done: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.3l2.4 2.4 4.6-5"/>', list: '<path d="M4 6.5l1.5 1.5L8 5M4 13l1.5 1.5L8 11.5M4 19.5L5.500 21 8 18M12 6.500h8M12 13h8M12 19.500h8"/>',
+  doc: '<path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5"/>', cart: '<path d="M3 4h2.500l2 11h10l2-8H6.500"/><circle cx="9" cy="19.500" r="1.300"/><circle cx="16" cy="19.500" r="1.300"/>',
+  folder: '<path d="M3 6h6l2 2.500h10V19H3z"/>', gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  report: '<path d="M4 20V4M4 20h16M8.500 16v-4M13 16V7M17.500 16v-6"/>', plus: '<path d="M12 5v14M5 12h14"/>', check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
+  edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', left: '<path d="M14.500 6l-6 6 6 6"/>', right: '<path d="M9.500 6l6 6-6 6"/>',
+  up: '<path d="M6 14.500l6-6 6 6"/>', down: '<path d="M6 9.500l6 6 6-6"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6.500 7l1 13h9l1-13"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M5.600 18.400L7 17M17 7l1.400-1.400"/>', moon: '<path d="M20 14.500A8.500 8.500 0 019.500 4 8.500 8.500 0 1020 14.500z"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>', clip: '<path d="M19 11.500l-7.500 7.500a4.500 4.500 0 01-6.400-6.400L13 4.800a3 3 0 014.200 4.200l-7.700 7.700a1.500 1.500 0 01-2.100-2.100L14 8"/>',
+  note: '<path d="M4 5h16v11h-9l-4 4v-4H4z"/>', star: '<path d="M12 4l2.500 5.200 5.700.7-4.200 3.900 1.100 5.600L12 16.600l-5.100 2.800L8 13.800 3.800 9.900l5.700-.7z"/>', mic: '<path d="M12 4a2.800 2.800 0 012.800 2.800v4.400a2.800 2.800 0 01-5.600 0V6.800A2.800 2.800 0 0112 4zM6.500 11a5.500 5.500 0 0011 0M12 16.500V20"/>', stop: '<rect x="7" y="7" width="10" height="10" rx="1.500"/>', spark: '<path d="M11 4l1.800 5.200L18 11l-5.200 1.800L11 18l-1.800-5.200L4 11l5.200-1.800zM19 16v4M17 18h4"/>', out: '<path d="M10 4H5v16h5M10 12h10M16 8l4 4-4 4"/>',
+};
+const ic = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+
+let S = null;            // sunucudaki tüm veriler
+const F = {};            // sayfa filtreleri
+const offs = {};         // checklist dönem kaydırmaları
+const PRI = { yuksek: ['Yüksek', 'r'], normal: ['Normal', ''], dusuk: ['Düşük', 'b'] };
+const TST = { yapilacak: 'Yapılacak', devam: 'Devam ediyor', bitti: 'Bitti' };
+const OST = { talep: ['Talep edildi', 'a'], siparis: ['Sipariş verildi', 'b'], teslim: ['Teslim alındı', 'g'], iptal: ['İptal', 'r'] };
+const FST = { topla: ['Teklif toplanıyor', 'a'], deger: ['Değerlendiriliyor', 'b'], onay: ['Onay bekliyor', 'a'], alindi: ['Satın alındı', 'g'], iptal: ['İptal', 'r'] };
+const CUR = { TRY: '₺', USD: '$', EUR: '€', GBP: '£' };
+const VAT = { haric: 'KDV hariç', dahil: 'KDV dahil' };
+const pick = (o) => Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]);
+const tag = (map, k) => (map[k] ? `<span class="tag ${map[k][1]}">${map[k][0]}</span>` : '');
+
+// ---------- Tarih / sayı ----------
+const p2 = (n) => String(n).padStart(2, '0');
+const isoDay = (d = new Date()) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+const isoLocal = (d) => `${isoDay(d)}T${p2(d.getHours())}:${p2(d.getMinutes())}`;
+const asDate = (s) => (s && s.length === 10 ? new Date(s + 'T00:00') : new Date(s));
+const fd = (s) => (s ? asDate(s).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const ft = (s) => new Date(s).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+const money = (a, c) => (a == null ? '' : `${Number(a).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${CUR[c] || c || '₺'}`);
+function parseMoney(s) {
+  s = String(s).replace(/[\s₺$€£]/g, '');
+  if (!s) return null;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  if (!/^\d+(\.\d+)?$/.test(s)) throw new Error('Tutarı sayı olarak yazın. Örnek: 12.500,50');
+  return Number(s);
+}
+const cat = (id) => S.categories.find((c) => c.id === id)?.name || '';
+const cats = (type) => S.categories.filter((c) => c.type === type).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, 'tr'));
+const by = (k, dir = 1) => (a, b) => (String(a[k] ?? '') < String(b[k] ?? '') ? -dir : String(a[k] ?? '') > String(b[k] ?? '') ? dir : 0);
+const find = (t, id) => S[t].find((r) => r.id === id);
+const low = (s) => String(s ?? '').toLocaleLowerCase('tr');
+
+// ---------- Sunucu ----------
+async function api(path, method = 'GET', body, headers = {}) {
+  let r;
+  try {
+    const raw = body instanceof Blob;
+    r = await fetch('/api/' + path, {
+      method, credentials: 'same-origin',
+      headers: { 'x-panel': '1', ...(body && !raw ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: raw ? body : body ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new Error('Bağlantı kurulamadı. İnternetinizi kontrol edin.'); }
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && S) { S = null; boot(); }
+  if (!r.ok) throw new Error(d.error || 'Bir hata oluştu.');
+  return d;
+}
+const reload = async () => { S = await api('all'); };
+async function refresh() { await reload(); render(); }
+// Kategorisi seçilmeyen kaydı arka planda yapay zekâya sınıflandırtır
+const pending = new Set();
+const AIT = ['tasks', 'procedures', 'orders', 'folders'];
+async function aiCat(table, id, fix = false) {
+  if (!S?.ai) return;
+  pending.add(id); render();
+  try { await api('ai/entry', 'POST', { table, id, fix }); await reload(); } catch { /* kayıt olduğu gibi kalır, kategori Ayarlar'dan yeniden denenir */ } finally { pending.delete(id); if (S) render(); }
+}
+async function run(fn, ok) {
+  try { await fn(); if (ok) toast(ok); } catch (e) { toast(e.message, true); }
+}
+let tt;
+function toast(m, bad) {
+  const t = $('#toast');
+  t.textContent = m; t.className = 'on' + (bad ? ' bad' : '');
+  clearTimeout(tt); tt = setTimeout(() => { t.className = ''; }, bad ? 4500 : 2200);
+}
+async function derive(pass, salt) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveBits']);
+  const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(salt.match(/../g), (x) => parseInt(x, 16)), iterations: 600000 }, k, 256);
+  return hex(new Uint8Array(b));
+}
+const hex = (a) => [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
+const newSalt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+
+// ---------- Form penceresi ----------
+const dlg = $('#dlg');
+function field(f, v) {
+  const val = v ?? f.def ?? '';
+  const a = `name="${f.k}" ${f.req ? 'required' : ''}`;
+  let inp;
+  if (f.t === 'area') inp = `<textarea ${a}>${esc(val)}</textarea>`;
+  else if (f.t === 'sel') inp = `<select ${a}>${f.req ? '' : `<option value="">${f.none || 'Seçilmedi'}</option>`}${f.opts.map(([k, l]) => `<option value="${esc(k)}" ${String(k) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  else if (f.t === 'money') inp = `<input ${a} inputmode="decimal" placeholder="0,00" value="${v == null ? '' : esc(Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 }))}">`;
+  else if (f.t === 'dt') inp = `<input type="datetime-local" ${a} value="${val ? isoLocal(new Date(val)) : ''}">`;
+  else inp = `<input type="${f.t || 'text'}" ${a} value="${esc(val)}" ${f.t === 'password' ? 'minlength="8" autocomplete="' + (f.ac || 'new-password') + '"' : 'autocomplete="off"'}>`;
+  return `<label class="f ${f.w ? 'w' : ''}">${f.l}${f.req ? '' : ' <span class="o">(isteğe bağlı)</span>'}${inp}</label>`;
+}
+function form({ title, fields, row = {}, save, del, hint = '', ok = 'Kaydedildi', btn = 'Kaydet' }) {
+  dlg.innerHTML = `<form><div class="dh"><h2>${esc(title)}</h2><button type="button" class="ib s" data-close aria-label="Kapat">${ic('x')}</button></div>
+    <div class="db"><div class="err" role="alert"></div>${hint}<div class="fgrid">${fields.map((f) => field(f, row[f.k])).join('')}</div></div>
+    <div class="df">${del ? '<button type="button" class="btn d" data-del>Sil</button>' : ''}<button type="button" class="btn" data-close>Vazgeç</button><button class="btn p">${btn}</button></div></form>`;
+  const el = $('form', dlg), err = $('.err', dlg), sub = $('.btn.p', dlg);
+  el.onsubmit = async (e) => {
+    e.preventDefault();
+    if (sub.disabled) return;
+    sub.disabled = true; err.textContent = '';
+    try {
+      const out = {};
+      for (const f of fields) {
+        const v = el.elements[f.k].value;
+        out[f.k] = f.t === 'money' ? parseMoney(v) : f.t === 'dt' ? (v ? new Date(v).toISOString() : null) : f.num ? Number(v) || null : v;
+      }
+      await save(out);
+      dlg.close(); toast(ok);
+    } catch (x) { err.textContent = x.message; err.scrollIntoView({ block: 'nearest' }); } finally { sub.disabled = false; }
+  };
+  dlg.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => dlg.close(); });
+  if (del) $('[data-del]', dlg).onclick = del;
+  if ($('[data-raw]', dlg)) $('[data-raw]', dlg).onclick = () => {
+    const o = JSON.parse(row.raw);
+    el.elements.title.value = o.title; el.elements.description.value = o.description || ''; $('.hint', dlg).remove();
+  };
+  if (!dlg.open) dlg.showModal();
+  const first = el.elements[fields[0]?.k];
+  if (first && matchMedia('(min-width:1121px)').matches) first.focus();
+}
+function confirmBox(title, text, fn, btn = 'Sil') {
+  dlg.innerHTML = `<form><div class="dh"><h2>${esc(title)}</h2></div><div class="db"><p class="mute">${esc(text)}</p></div>
+    <div class="df"><button type="button" class="btn" data-close autofocus>Vazgeç</button><button class="btn d">${btn}</button></div></form>`;
+  $('[data-close]', dlg).onclick = () => dlg.close();
+  $('form', dlg).onsubmit = (e) => { e.preventDefault(); dlg.close(); run(fn, btn === 'Sil' ? 'Silindi' : ''); };
+  if (!dlg.open) dlg.showModal();
+}
+// Tablo satırı için ekle/düzenle formu
+function crud(table, id, title, fields, delText, extra = {}, after) {
+  const row = id ? find(table, id) : extra.row || {};
+  let raw = null;
+  try { raw = JSON.parse(row.raw || 'null'); } catch { /* yok say */ }
+  form({
+    hint: raw ? `<div class="hint"><p>Yapay zekâ yazımı düzeltti. Sizin yazdığınız: “${esc([raw.title, raw.description].filter(Boolean).join(' / '))}”</p><button type="button" class="btn sm" data-raw>Benim yazdığımı kullan</button></div>` : '',
+    title: id ? `${title} düzenle` : `Yeni ${title.toLocaleLowerCase('tr')}`, fields, row,
+    save: async (d) => {
+      if (table === 'tasks' && id) d.raw = null;
+      if (AIT.includes(table)) d.ai = d.category_id && row.ai && row.category_id === d.category_id ? 1 : 0;
+      const r = await api(`t/${table}${id ? '/' + id : ''}`, id ? 'PUT' : 'POST', { ...(id ? {} : extra.fixed), ...(extra.map ? extra.map(d) : d) });
+      if (extra.saved) await extra.saved(r);
+      await reload();
+      if (after && !id) after(r.id);
+      render();
+      if (AIT.includes(table) && !d.category_id) aiCat(table, r.id);
+    },
+    del: id && (() => confirmBox(`Bu kaydı silmek istiyor musunuz?`, delText || 'Bu işlem geri alınamaz.', async () => {
+      await api(`t/${table}/${id}`, 'DELETE'); await reload();
+      if (table === 'folders') location.hash = '#/teklifler';
+      render();
+    })),
+  });
+}
+const catF = (type) => ({ k: 'category_id', l: 'Kategori', t: 'sel', none: S.ai ? 'Yapay zekâ seçsin' : 'Seçilmedi', opts: cats(type).map((c) => [c.id, c.name]) });
+
+const FORMS = {
+  task: (id, preset) => crud('tasks', id, 'İş', [
+    { k: 'title', l: 'İş', req: 1, w: 1 }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
+    catF('tasks'), { k: 'priority', l: 'Öncelik', t: 'sel', req: 1, def: 'normal', opts: pick(PRI) },
+    { k: 'due', l: 'Son tarih', t: 'date' }, { k: 'status', l: 'Durum', t: 'sel', req: 1, def: 'yapilacak', opts: pick(TST) },
+    ...((id && find('tasks', id).status === 'bitti') ? [{ k: 'done_at', l: 'Yapıldığı zaman', t: 'dt', req: 1 }] : []),
+  ], 'İş ve ekli dosyaları kalıcı olarak silinir.', { row: preset, map: (d) => ({ ...d, done_at: d.status === 'bitti' ? d.done_at || find('tasks', id)?.done_at || new Date().toISOString() : null }) }),
+  proc: (id) => crud('procedures', id, 'Prosedür', [
+    { k: 'name', l: 'Prosedür adı', req: 1, w: 1 }, { k: 'code', l: 'Doküman no' }, catF('procedures'),
+    { k: 'period_months', l: 'Kontrol sıklığı', t: 'sel', num: 1, opts: [[1, 'Her ay'], [3, '3 ayda bir'], [6, '6 ayda bir'], [12, 'Yılda bir'], [24, '2 yılda bir']] },
+    { k: 'link', l: 'Bağlantı', t: 'url' }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
+  ], 'Prosedür, kontrol geçmişi ve ekli dosyaları kalıcı olarak silinir.'),
+  order: (id, preset, saved) => crud('orders', id, 'Sipariş', [
+    { k: 'product', l: 'Ürün / hizmet', req: 1, w: 1 }, { k: 'reason', l: 'Gerekçe', t: 'area', w: 1 },
+    { k: 'quantity', l: 'Adet / miktar' }, { k: 'supplier', l: 'Firma' }, { k: 'amount', l: 'Tutar', t: 'money' },
+    { k: 'currency', l: 'Para birimi', t: 'sel', req: 1, def: 'TRY', opts: pick({ TRY: 'TL', USD: 'Dolar', EUR: 'Euro', GBP: 'Sterlin' }) },
+    { k: 'order_date', l: 'Tarih', t: 'date', def: isoDay() }, { k: 'status', l: 'Durum', t: 'sel', req: 1, def: 'talep', opts: pick(OST) },
+    catF('orders'), { k: 'note', l: 'Not' },
+  ], 'Sipariş ve ekli dosyaları kalıcı olarak silinir.', { row: preset, fixed: preset?.folder_id ? { folder_id: preset.folder_id } : {}, saved }),
+  folder: (id) => crud('folders', id, 'Teklif klasörü', [
+    { k: 'name', l: 'Ürün / iş adı', req: 1, w: 1 }, { k: 'stage', l: 'Aşama', t: 'sel', req: 1, def: 'topla', opts: pick(FST) }, catF('folders'),
+    { k: 'purpose', l: 'Teklifin amacı', t: 'area', w: 1 }, { k: 'destination', l: 'Nereye alınıyor' }, { k: 'reason', l: 'Neden alınıyor' },
+    { k: 'note', l: 'Son durum / not', t: 'area', w: 1 },
+  ], 'Klasördeki tüm teklifler ve dosyalar da kalıcı olarak silinir.', {}, (nid) => { location.hash = '#/teklifler/' + nid; }),
+  offer: (id, fid) => crud('offers', id, 'Teklif', [
+    { k: 'company', l: 'Firma', req: 1, w: 1 }, { k: 'amount', l: 'Tutar', t: 'money' },
+    { k: 'currency', l: 'Para birimi', t: 'sel', req: 1, def: 'TRY', opts: pick({ TRY: 'TL', USD: 'Dolar', EUR: 'Euro', GBP: 'Sterlin' }) },
+    { k: 'vat', l: 'KDV', t: 'sel', opts: pick(VAT) }, { k: 'offer_date', l: 'Teklif tarihi', t: 'date', def: isoDay() },
+    { k: 'valid_until', l: 'Geçerlilik', t: 'date' }, { k: 'note', l: 'Not', t: 'area', w: 1 },
+  ], 'Teklif ve ekli dosyaları kalıcı olarak silinir.', { fixed: { folder_id: fid } }),
+  list: (id) => crud('cl_lists', id, 'Liste', [
+    { k: 'name', l: 'Liste adı', req: 1, w: 1 },
+    ...(id ? [] : [{ k: 'period', l: 'Ne sıklıkta kontrol edilecek', t: 'sel', req: 1, def: 'aylik', opts: pick(Period.NAMES), w: 1 }]),
+    { k: 'description', l: 'Açıklama', w: 1 },
+  ], 'Liste kapanır. Daha önce yaptığınız kontroller raporlarda görünmeye devam eder.', { fixed: { sort: S.cl_lists.length } }),
+  item: (id) => crud('cl_items', id, 'Madde', [{ k: 'text', l: 'Kontrol maddesi', req: 1, w: 1 }], 'Geçmiş kontroller raporlarda görünmeye devam eder.'),
+  cat: (id) => crud('categories', id, 'Kategori', [{ k: 'name', l: 'Kategori adı', req: 1, w: 1 }], 'Bu kategorideki kayıtlar silinmez, kategorisiz kalır.'),
+};
+
+// ---------- Dosyalar ----------
+const ACC = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.zip,image/*';
+const clip = (owner, id) => `<label class="ib s clipl" title="Dosya ekle">${ic('clip')}<input type="file" multiple data-up="${owner}" data-id="${id}" aria-label="Dosya ekle" accept="${ACC}"></label>`;
+const hasFile = (owner, id) => S.files.some((f) => f.owner === owner && f.owner_id === id);
+const fileBox = (owner, id, add = true) => `<div class="files">${S.files.filter((f) => f.owner === owner && f.owner_id === id).sort(by('created_at')).map((f) =>
+  `<span class="file"><a href="/api/files/${f.id}" target="_blank" rel="noopener" title="${esc(f.name)}">${ic('doc')}<span>${esc(f.name)}</span></a><button data-act="delfile" data-id="${f.id}" aria-label="${esc(f.name)} dosyasını sil">${ic('x')}</button></span>`).join('')}
+  ${add ? `<label class="addf">${ic('clip')}Dosya ekle<input type="file" multiple data-up="${owner}" data-id="${id}" aria-label="Dosya ekle" accept="${ACC}"></label>` : ''}</div>`;
+
+// ---------- Sayfalar ----------
+const head = (t, sub, acts = '') => `<div class="head"><div><h1>${t}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="acts">${acts}</div></div>`;
+const addBtn = (act, l, extra = '') => `<button class="btn p" data-act="${act}" ${extra}>${ic('plus')}${l}</button>`;
+const empty = (b, t, a = '') => `<div class="card empty"><b>${b}</b>${t}${a ? `<div>${a}</div>` : ''}</div>`;
+const seg = (k, opts, cur) => `<div class="seg">${opts.map(([v, l]) => `<button data-act="filter" data-k="${k}" data-v="${v}" aria-pressed="${v === cur}">${l}</button>`).join('')}</div>`;
+const catSel = (k, type) => (cats(type).length > 1 ? `<select data-f="${k}" aria-label="Kategori"><option value="">Tüm kategoriler</option>${cats(type).map((c) => `<option value="${c.id}" ${F[k] === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : '');
+const search = (k) => `<input class="search" type="search" data-f="${k}" placeholder="Ara" aria-label="Ara" value="${esc(F[k])}">`;
+const hit = (q, ...v) => !q || v.some((x) => low(x).includes(low(q)));
+const catTag = (r) => (pending.has(r.id) ? '<span class="tag">Düzenleniyor</span>' : cat(r.category_id) ? `<span class="tag" ${r.ai ? 'title="Yapay zekâ seçti, düzenleyerek değiştirebilirsiniz"' : ''}>${r.ai ? ic('spark') : ''}${esc(cat(r.category_id))}</span>` : '');
+const canRec = () => S.ai && navigator.mediaDevices?.getUserMedia && window.MediaRecorder;
+const micBtn = () => (canRec() ? `<button type="button" class="btn mic" data-act="mic" aria-label="Sesle yaz" title="Sesle yaz">${ic('mic')}</button>` : '');
+// Tek satır hızlı giriş: Enter ile kaydeder, ayrıntı isteğe bağlı
+const quickLine = (st) => `<form class="card quick" data-line="${st}"><div class="inl"><input name="title" required maxlength="1500" autocomplete="off" enterkeyhint="done" placeholder="${st === 'bitti' ? 'Ne yaptın?' : 'Ne yapılacak?'}" aria-label="${st === 'bitti' ? 'Yaptığım iş' : 'Yapılacak iş'}">${micBtn()}<button type="button" class="btn" data-act="qmore" aria-expanded="false">Ayrıntı</button><button class="btn p">${ic('plus')}Ekle</button></div>
+  <div class="qd fgrid" hidden>${field({ k: 'description', l: 'Açıklama', t: 'area', w: 1 })}${st === 'bitti' ? field({ k: 'done_at', l: 'Ne zaman, boşsa şimdi', t: 'dt' }) : field({ k: 'due', l: 'Son tarih', t: 'date' })}${field(catF('tasks'))}</div></form>`;
+const eb = (act, id, l = 'Düzenle', icon = 'edit') => `<button class="ib s" data-act="${act}" data-id="${id}" aria-label="${l}" title="${l}">${ic(icon)}</button>`;
+
+function taskRow(t, full = true) {
+  const d = t.status === 'bitti', late = !d && t.due && t.due < isoDay();
+  const meta = [catTag(t), d ? `<span>${full ? ft(t.done_at) : fd(t.done_at)}</span>` : '', t.due && !d ? `<span class="${late ? 'tag r' : ''}">${late ? 'Gecikti, ' : 'Son tarih '}${fd(t.due)}</span>` : '',
+    t.postponed && !d ? `<span class="tag a">${t.postponed} kez ertelendi</span>` : '', !d && t.priority !== 'normal' ? tag(PRI, t.priority) : '', t.status === 'devam' ? '<span class="tag b">Devam ediyor</span>' : ''].join('');
+  return `<div class="row one"><button class="ck" role="checkbox" aria-checked="${d}" data-act="toggle" data-id="${t.id}" aria-label="${esc(t.title)}">${ic('check')}</button>
+    <div class="t"><button class="ttl" data-act="task" data-id="${t.id}">${esc(t.title)}</button>${full && t.description ? `<div class="desc">${esc(t.description)}</div>` : ''}${meta ? `<div class="meta">${meta}</div>` : ''}${full && hasFile('tasks', t.id) ? fileBox('tasks', t.id, false) : ''}</div>${full ? `<div class="ra">${clip('tasks', t.id)}${eb('task', t.id)}</div>` : ''}</div>`;
+}
+// Uzun listeleri sayfalara böler
+const PER = 20;
+function paged(k, arr, draw) {
+  const n = Math.max(1, Math.ceil(arr.length / PER)), c = Math.min(F['p_' + k] || 0, n - 1);
+  const html = draw(arr.slice(c * PER, (c + 1) * PER));
+  return n === 1 ? html : `${html}<nav class="pager" aria-label="Sayfalar"><button class="btn sm" data-act="pg" data-k="${k}" data-v="${c - 1}" ${c ? '' : 'disabled'}>${ic('left')}Önceki</button><span>${c * PER + 1}–${Math.min(arr.length, (c + 1) * PER)} / ${arr.length}</span><button class="btn sm" data-act="pg" data-k="${k}" data-v="${c + 1}" ${c < n - 1 ? '' : 'disabled'}>Sonraki${ic('right')}</button></nav>`;
+}
+const resetPages = () => Object.keys(F).forEach((k) => { if (k.startsWith('p_')) delete F[k]; });
+// Dönem gezgini: önceki / sonraki / tarihe git
+const nav = (type, d, act, jump) => {
+  const last = Period.key(type, d) === Period.key(type, new Date());
+  return `<div class="pn"><button class="ib s" data-act="${act}" data-v="-1" aria-label="Önceki">${ic('left')}</button><span>${type === 'gunluk' ? d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric', weekday: 'short' }) : Period.label(type, d)}</span><button class="ib s" data-act="${act}" data-v="1" aria-label="Sonraki" ${last ? 'disabled' : ''}>${ic('right')}</button></div><input type="date" data-jump="${jump}" value="${isoDay(d)}" max="${isoDay()}" aria-label="Tarihe git">`;
+};
+const move1 = (type, cur, v) => { const n = Period.shift(type, cur ? asDate(cur) : new Date(), Number(v)); return isoDay(n > new Date() ? new Date() : n); };
+const openTasks = () => S.tasks.filter((t) => t.status !== 'bitti').sort((a, b) => (a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : 0);
+const lists = () => S.cl_lists.filter((l) => !l.deleted_at).sort((a, b) => a.sort - b.sort || by('created_at')(a, b));
+const items = (lid) => S.cl_items.filter((i) => i.list_id === lid && !i.deleted_at).sort((a, b) => a.sort - b.sort || by('created_at')(a, b));
+const chk = (iid, k) => S.cl_checks.find((c) => c.item_id === iid && c.period_key === k);
+function listState(l) {
+  const d = Period.shift(l.period, new Date(), offs[l.id] || 0), k = Period.key(l.period, d), end = Period.shift(l.period, d, 1);
+  // Geçmiş dönemde, o tarihte var olan maddeler gösterilir
+  const its = S.cl_items.filter((i) => i.list_id === l.id && (chk(i.id, k) || (new Date(i.created_at) < end && (!i.deleted_at || new Date(i.deleted_at) >= end)))).sort((a, b) => a.sort - b.sort || by('created_at')(a, b));
+  return { d, k, its, n: its.filter((i) => chk(i.id, k)).length };
+}
+function procState(p) {
+  const last = S.procedure_checks.filter((c) => c.procedure_id === p.id).sort(by('created_at', -1))[0];
+  let next = null;
+  if (p.period_months) {
+    const base = new Date(last ? last.created_at : p.created_at);
+    next = new Date(base.getFullYear(), base.getMonth() + (last ? p.period_months : 0), 1);
+    const dim = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
+    next.setDate(Math.min(base.getDate(), dim));
+  }
+  const due = next && next <= new Date();
+  return { last, next, due };
+}
+const procTag = (st) => (!st.next ? (st.last ? '<span class="tag g">Kontrol edildi</span>' : '<span class="tag">Takip yok</span>') : st.due ? '<span class="tag r">Kontrol zamanı</span>' : '<span class="tag g">Güncel</span>');
+
+// Bu hafta hangi günler kayıt girilmiş
+const activeDays = () => new Set([...S.tasks.filter((t) => t.status === 'bitti').map((t) => t.done_at), ...S.cl_checks.map((c) => c.checked_at), ...S.procedure_checks.map((c) => c.created_at)].map((x) => isoDay(new Date(x))));
+function weekDots() {
+  const s = Period.start('haftalik', new Date()), a = activeDays(), td = isoDay();
+  return `<div class="wk" role="list" aria-label="Bu hafta kayıt girilen günler">${['Pzt', 'Sal', 'Çar', 'Per', 'Cum'].map((n, i) => {
+    const d = new Date(s); d.setDate(d.getDate() + i);
+    const k = isoDay(d), on = a.has(k), st = on ? 'kayıt var' : k > td ? 'gelecek gün' : k === td ? 'henüz kayıt yok' : 'kayıt yok';
+    return `<span role="listitem" class="${on ? 'on' : ''} ${k === td ? 'td' : ''} ${k > td ? 'fu' : ''}" title="${st}" aria-label="${n}, ${st}">${on ? ic('check') : ''}${n}</span>`;
+  }).join('')}</div>`;
+}
+// Faaliyet raporunun tüm sayıları kayıtlardan hesaplanır, yapay zekâ sayı üretmez
+function activity(type, day, from, to) {
+  const oz = type === 'ozel', s = oz ? asDate(from) : Period.start(type, day), e = oz ? Period.shift('gunluk', asDate(to), 1) : Period.shift(type, s, 1), now = new Date();
+  const inn = (x) => { const d = new Date(x); return d >= s && d < e; }, inDay = (x) => x && inn(x + 'T00:00');
+  const done = S.tasks.filter((t) => t.status === 'bitti' && inn(t.done_at)).sort(by('done_at'));
+  const dued = done.filter((t) => t.due), ok = dued.filter((t) => isoDay(new Date(t.done_at)) <= t.due).length;
+  const cut = e <= now ? isoDay(e) : isoDay(now);
+  const late = S.tasks.filter((t) => t.due && t.due < cut && (t.status !== 'bitti' || new Date(t.done_at) >= e)).sort(by('due'));
+  const missed = [];
+  for (const l of S.cl_lists) for (const p of Period.range(l.period, s, e)) {
+    const pe = Period.shift(l.period, p, 1), k = Period.key(l.period, p);
+    if (pe <= s || pe > e || pe > now) continue;
+    for (const i of S.cl_items) if (i.list_id === l.id && new Date(i.created_at) < pe && (!i.deleted_at || new Date(i.deleted_at) >= pe) && !chk(i.id, k)) missed.push({ list: l.name, text: i.text, period: Period.label(l.period, p) });
+  }
+  const checks = S.cl_checks.filter((c) => inn(c.checked_at)).length;
+  const procs = S.procedure_checks.filter((c) => inn(c.created_at)).map((c) => ({ ...c, name: find('procedures', c.procedure_id)?.name || '' })).sort(by('created_at'));
+  const orders = S.orders.filter((o) => inDay(o.order_date)).sort(by('order_date')), offers = S.offers.filter((o) => inDay(o.offer_date));
+  const act = activeDays(); let wd = 0, wa = 0;
+  // Panel kullanılmaya başlanmadan önceki günler eksik sayılmaz
+  const first = [...act, ...S.categories.map((c) => isoDay(new Date(c.created_at)))].sort()[0] || '';
+  for (const d = new Date(s); d < e && d <= now; d.setDate(d.getDate() + 1)) if (d.getDay() % 6 && isoDay(d) >= first) { wd++; if (act.has(isoDay(d))) wa++; }
+  const g = new Map();
+  done.forEach((t) => { const c = cat(t.category_id) || 'Kategorisiz'; g.set(c, [...(g.get(c) || []), t]); });
+  const stats = [['Tamamlanan iş', String(done.length)], ['Son tarihine yetişen', dued.length ? `${ok} / ${dued.length}` : '–'], ['Geciken iş', String(late.length)],
+    ['Checklist kontrolü', checks || missed.length ? `${checks} / ${checks + missed.length}` : '–'], ['Prosedür kontrolü', String(procs.length)], ['Kayıt girilen iş günü', `${wa} / ${wd}`]];
+  return { type, s, e, key: oz ? `${from}_${to}` : Period.key(type, s), label: oz ? `${fd(from)} – ${fd(to)}` : Period.label(type, s), done, late, missed, checks, procs, orders, offers, stats, groups: [...g].sort((a, b) => b[1].length - a[1].length) };
+}
+const actNow = () => activity(F.rt || 'haftalik', F.rd ? asDate(F.rd) : new Date(), F.rf || isoDay(Period.start('aylik', new Date())), F.rz || isoDay());
+const repId = (A) => `${A.type}:${A.key}`;
+const repOf = (A) => {
+  const r = S.reports.find((x) => x.id === repId(A)); let ids = [];
+  try { ids = JSON.parse(r?.marks || '[]'); } catch { /* yok say */ }
+  return { text: r?.text || '', marks: ids.map((i) => find('tasks', i)).filter(Boolean) };
+};
+// Yapay zekâya giden kayıtlar; işler numaralı gider, önemli olanlar numarayla geri gelir
+function facts(A) {
+  const make = (n) => [`Dönem: ${A.label}`, ...A.stats.map(([k, v]) => `${k}: ${v}`), `Alınan teklif: ${A.offers.length}`, `Verilen sipariş: ${A.orders.map((o) => o.product).join('; ') || 'yok'}`,
+    'Tamamlanan işler:', ...A.done.map((t, i) => `[${i + 1}] ${isoDay(new Date(t.done_at))} (${cat(t.category_id) || 'Kategorisiz'}) ${t.title.slice(0, 400)}${n && t.description ? ': ' + t.description.slice(0, n) : ''}`),
+    `Kontrol edilen prosedürler: ${A.procs.map((p) => p.name).join('; ') || 'yok'}`, `Geciken işler: ${A.late.map((t) => t.title).join('; ') || 'yok'}`, `Yapılmayan kontroller: ${A.missed.map((m) => m.text).join('; ') || 'yok'}`].join('\n');
+  let f = make(300);
+  if (f.length > 40000) f = make(0);
+  if (f.length > 40000) throw new Error('Bu aralıkta özetlenemeyecek kadar çok kayıt var. Daha kısa bir dönem seçin.');
+  return f;
+}
+async function aiReport(A, q) {
+  const r = await api('ai/summary', 'POST', { facts: facts(A), q });
+  return { text: r.text, marks: [...new Set(r.marks)].map((n) => A.done[n - 1]?.id).filter(Boolean) };
+}
+
+const PAGES = {
+  rapor: () => {
+    const A = actNow(), R = repOf(A), oz = A.type === 'ozel', an = F.ans;
+    const li = (t, n, b) => (n ? `<section class="card"><div class="ch"><h2>${t}</h2><span class="tag">${n}</span></div>${b}</section>` : '');
+    const row = (x, m, z = '') => `<div class="row"><div class="t"><b>${x}</b>${m ? `<div class="meta">${m}</div>` : ''}</div>${z}</div>`;
+    return head('Faaliyet Raporu', 'Ne yaptığınızı ve neyin açık kaldığını gösterir.', `<button class="btn p" data-act="actpdf">${ic('report')}PDF indir</button>`)
+      + (S.ai ? `<form class="card quick" data-ask="1"><div class="inl"><input name="title" required maxlength="300" autocomplete="off" enterkeyhint="search" placeholder="Sor: Aralık ayında neler yaptım?" aria-label="Kayıtlarıma sor">${micBtn()}<button class="btn p" ${F.busy ? 'disabled' : ''}>${ic('spark')}${F.busy ? 'Bakılıyor' : 'Sor'}</button></div></form>` : '')
+      + (an ? `<section class="card ans"><div class="ch"><h2>${esc(an.q)}</h2><div class="r"><button class="ib s" data-act="ansx" aria-label="Yanıtı kapat">${ic('x')}</button></div></div><p class="pre">${esc(an.text)}</p>${an.marks.length ? `<h3>Öne çıkanlar</h3><ul>${an.marks.map((i) => find('tasks', i)).filter(Boolean).map((t) => `<li>${esc(t.title)} <span class="mute">${fd(t.done_at)}</span></li>`).join('')}</ul>` : ''}</section>` : '')
+      + `<div class="bar" style="margin-top:14px"><div class="seg">${[['gunluk', 'Gün'], ['haftalik', 'Hafta'], ['aylik', 'Ay'], ['yillik', 'Yıl'], ['ozel', 'Aralık seç']].map(([k, l]) => `<button data-act="rtype" data-v="${k}" aria-pressed="${k === A.type}">${l}</button>`).join('')}</div>
+        ${oz ? `<div class="rng"><input type="date" data-jump="rf" value="${isoDay(A.s)}" max="${isoDay()}" aria-label="Başlangıç"><span>–</span><input type="date" data-jump="rz" value="${isoDay(Period.shift('gunluk', A.e, -1))}" max="${isoDay()}" aria-label="Bitiş"></div>` : nav(A.type, F.rd ? asDate(F.rd) : new Date(), 'roff', 'rd')}</div>
+      <section class="card"><dl class="stats">${A.stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></section>
+      <section class="card"><div class="ch cl"><h2>Özet</h2><div class="r">${S.ai ? `<button class="btn sm" data-act="aisum" ${F.busy ? 'disabled' : ''}>${ic('spark')}${F.busy ? 'Yazılıyor' : 'Yapay zekâ ile yaz'}</button>` : '<span></span>'}</div></div>
+        <textarea data-rep="${repId(A)}" aria-label="Dönem özeti" placeholder="Bu dönemi kendi cümlelerinizle özetleyin. Yazdığınız otomatik kaydedilir ve PDF'e eklenir." style="min-height:130px">${esc(R.text)}</textarea></section>`
+      + li('Öne çıkan işler', R.marks.length, R.marks.map((t) => row(esc(t.title), `${catTag(t)}<span>${fd(t.done_at)}</span>`, `<button class="ib s" data-act="unmark" data-id="${t.id}" aria-label="Öne çıkanlardan kaldır" title="Öne çıkanlardan kaldır">${ic('x')}</button>`)).join(''))
+      + (A.groups.map(([c, ts]) => li(esc(c), ts.length, ts.map((t) => row(esc(t.title), `${t.description ? `<span>${esc(t.description)}</span>` : ''}<span>${fd(t.done_at)}, ${ft(t.done_at)}</span>`)).join(''))).join('') || `<div style="margin-top:14px">${empty('Bu dönemde yapılan iş kaydı yok', 'Yaptığınız işleri girdikçe rapor kendiliğinden dolar.')}</div>`)
+      + li('Geciken işler', A.late.length, A.late.map((t) => row(esc(t.title), `<span class="tag r">Son tarih ${fd(t.due)}</span>${t.postponed ? `<span class="tag a">${t.postponed} kez ertelendi</span>` : ''}`)).join(''))
+      + li('Yapılmayan kontroller', A.missed.length, A.missed.map((m) => row(esc(m.text), `<span>${esc(m.list)}</span><span>${m.period}</span>`)).join(''))
+      + li('Prosedür kontrolleri', A.procs.length, A.procs.map((p) => row(esc(p.name), `<span>${fd(p.created_at)}, ${ft(p.created_at)}</span>${p.note ? `<span>${esc(p.note)}</span>` : ''}`)).join(''))
+      + li('Satın alma', A.orders.length, A.orders.map((x) => row(esc(x.product), `<span>${fd(x.order_date)}</span>${x.reason ? `<span>${esc(x.reason)}</span>` : ''}`)).join(''));
+  },
+  '': () => {
+    const t = openTasks().slice(0, 6), ls = lists(), pr = S.procedures.map((p) => [p, procState(p)]).filter((x) => x[1].due);
+    const fo = S.folders.filter((f) => !['alindi', 'iptal'].includes(f.stage)).sort(by('created_at', -1));
+    const none = (x) => `<p class="mute small">${x}</p>`;
+    const h = (x, u) => `<div class="ch"><h2>${x}</h2><div class="r"><a class="small" href="#/${u}">Tümünü gör</a></div></div>`;
+    return head(S.name ? `Merhaba, ${esc(S.name.split(' ')[0])}` : 'Anasayfa', '', '') + quickLine('bitti') + weekDots() + `<div class="grid2">
+      <section class="card">${h('Yapılacak işler', 'yapilacaklar')}${t.map((x) => taskRow(x, false)).join('') || none('Bekleyen iş yok.')}</section>
+      <section class="card">${h('Checklist', 'checklist')}${ls.map((l) => {
+        const k = Period.key(l.period, new Date()), its = items(l.id), n = its.filter((i) => chk(i.id, k)).length;
+        return `<div class="row"><div class="t"><b>${esc(l.name)}</b><div class="meta"><span>${Period.label(l.period, new Date())}</span></div></div><span class="tag ${its.length && n === its.length ? 'g' : 'a'}">${n}/${its.length}</span></div>`;
+      }).join('') || none('Henüz liste yok.')}</section>
+      <section class="card">${h('Kontrol zamanı gelen prosedürler', 'prosedurler')}${pr.map(([p, s]) => `<div class="row"><div class="t"><b>${esc(p.name)}</b><div class="meta"><span>${s.last ? 'Son kontrol ' + fd(s.last.created_at) : 'Hiç kontrol edilmedi'}</span></div></div><button class="btn sm" data-act="pcheck" data-id="${p.id}">Kontrol ettim</button></div>`).join('') || none('Bekleyen kontrol yok.')}</section>
+      <section class="card">${h('Süren teklifler', 'teklifler')}${fo.slice(0, 6).map((f) => `<div class="row"><div class="t"><b><a href="#/teklifler/${f.id}" style="color:inherit;text-decoration:none">${esc(f.name)}</a></b><div class="meta"><span>${S.offers.filter((o) => o.folder_id === f.id).length} teklif</span></div></div>${tag(FST, f.stage)}</div>`).join('') || none('Süren teklif yok.')}</section></div>`;
+  },
+  yapilacaklar: {
+    top: () => head('Yapılacak İşler', '', '') + quickLine('yapilacak') + `<div class="bar">${seg('ts', [['', 'Tümü'], ['yapilacak', 'Yapılacak'], ['devam', 'Devam ediyor'], ['gec', 'Geciken']], F.ts || '')}${catSel('tc', 'tasks')}${search('tq')}</div>`,
+    list: () => {
+      const r = openTasks().filter((t) => (!F.ts || (F.ts === 'gec' ? t.due && t.due < isoDay() : t.status === F.ts)) && (!F.tc || t.category_id === F.tc) && hit(F.tq, t.title, t.description));
+      return r.length ? paged('t', r, (x) => `<div class="card">${x.map((t) => taskRow(t)).join('')}</div>`) : openTasks().length ? empty('Sonuç yok', 'Bu filtreye uyan iş bulunmuyor.') : empty('Bekleyen iş yok', 'Aklınızdaki ilk işi ekleyin.');
+    },
+  },
+  yapilanlar: {
+    top: () => {
+      const v = F.dv || '', d = F.dd ? asDate(F.dd) : new Date();
+      return head('Yaptığım İşler', '', `<a class="btn" href="#/rapor">${ic('report')}Faaliyet raporu</a>`) + quickLine('bitti')
+        + `<div class="bar">${seg('dv', [['', 'Tümü'], ['gunluk', 'Gün'], ['haftalik', 'Hafta'], ['aylik', 'Ay']], v)}${v ? nav(v, d, 'dmove', 'dd') : ''}${catSel('dc', 'tasks')}${search('dq')}</div>`;
+    },
+    list: () => {
+      const v = F.dv || '', s = v && Period.start(v, F.dd ? asDate(F.dd) : new Date()), e = v && Period.shift(v, s, 1);
+      const r = S.tasks.filter((t) => t.status === 'bitti' && (!v || (new Date(t.done_at) >= s && new Date(t.done_at) < e)) && (!F.dc || t.category_id === F.dc) && hit(F.dq, t.title, t.description)).sort(by('done_at', -1));
+      if (!r.length) return empty('Kayıt yok', v ? 'Bu dönemde yapılan iş kaydı bulunmuyor.' : F.dq || F.dc ? 'Bu filtreye uyan iş bulunmuyor.' : 'Tamamladığınız işler burada tarih sırasıyla listelenir.');
+      return paged('d', r, (x) => {
+        const g = new Map();
+        x.forEach((t) => { const k = isoDay(new Date(t.done_at)); g.set(k, [...(g.get(k) || []), t]); });
+        return [...g].map(([k, w]) => `<div class="card"><div class="ch"><h2>${asDate(k).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' })}</h2><span class="tag">${r.filter((t) => isoDay(new Date(t.done_at)) === k).length} iş</span></div>${w.map((t) => taskRow(t)).join('')}</div>`).join('');
+      });
+    },
+  },
+  checklist: () => {
+    const all = lists(), used = [...new Set(all.map((l) => l.period))];
+    const cur = used.includes(F.cp) ? F.cp : '';
+    const ls = all.filter((l) => !cur || l.period === cur);
+    return head('Checklist', 'Yaptığınız anda tarih ve saat kaydedilir.', `<button class="btn" data-act="report">${ic('report')}PDF rapor</button><a class="btn" href="#/ayarlar/checklist">${ic('gear')}Listeleri düzenle</a>`)
+      + (used.length > 1 ? `<div class="bar">${seg('cp', [['', 'Tümü'], ...Object.entries(Period.NAMES).filter(([k]) => used.includes(k))], cur)}</div>` : '')
+      + (ls.map((l) => {
+        const { d, k, its, n } = listState(l), o = offs[l.id] || 0;
+        return `<section class="card"><div class="ch cl"><h2>${esc(l.name)}</h2><span class="tag">${Period.NAMES[l.period]}</span>
+          <div class="r"><div class="pn"><button class="ib s" data-act="off" data-id="${l.id}" data-v="-1" aria-label="Önceki dönem">${ic('left')}</button><span>${Period.label(l.period, d)}</span><button class="ib s" data-act="off" data-id="${l.id}" data-v="1" aria-label="Sonraki dönem" ${o >= 0 ? 'disabled' : ''}>${ic('right')}</button></div><span class="tag ${its.length && n === its.length ? 'g' : ''}">${n}/${its.length}</span></div></div>
+          ${l.description ? `<p class="mute small" style="margin-bottom:8px">${esc(l.description)}</p>` : ''}
+          <div class="prog"><i style="width:${its.length ? (n / its.length) * 100 : 0}%"></i></div>
+          ${its.map((i) => {
+            const c = chk(i.id, k);
+            return `<div class="row"><button class="ck" role="checkbox" aria-checked="${!!c}" data-act="check" data-id="${i.id}" data-k="${k}" aria-label="${esc(i.text)}">${ic('check')}</button><div class="t"><b>${esc(i.text)}</b>${c ? `<div class="meta"><span>${fd(c.checked_at)}, saat ${ft(c.checked_at)}</span></div>${c.note ? `<div class="desc">${esc(c.note)}</div>` : ''}` : ''}</div>${c ? `<button class="ib s" data-act="cnote" data-id="${i.id}" data-k="${k}" aria-label="Not" title="Not">${ic('note')}</button>` : ''}</div>`;
+          }).join('') || `<p class="mute small">${o < 0 ? 'Bu dönemde madde yoktu.' : 'Bu listede madde yok. "Listeleri düzenle" ile ekleyebilirsiniz.'}</p>`}</section>`;
+      }).join('') || empty('Henüz liste yok', 'Haftalık veya aylık ilk listenizi oluşturun.', addBtn('list', 'Yeni liste')));
+  },
+  prosedurler: {
+    top: () => head('Prosedürler', 'Sorumluluğunuzdaki prosedürler ve kontrol durumları.', addBtn('proc', 'Yeni prosedür')) + `<div class="bar">${seg('ps', [['', 'Tümü'], ['due', 'Kontrol zamanı'], ['ok', 'Güncel']], F.ps || '')}${catSel('pc', 'procedures')}${search('pq')}</div>`,
+    list: () => {
+      const r = S.procedures.map((p) => [p, procState(p)]).filter(([p, s]) => (!F.ps || (F.ps === 'due' ? s.due : s.last && !s.due)) && (!F.pc || p.category_id === F.pc) && hit(F.pq, p.name, p.code, p.description)).sort((a, b) => a[0].name.localeCompare(b[0].name, 'tr'));
+      if (!r.length) return S.procedures.length ? empty('Sonuç yok', 'Bu filtreye uyan prosedür bulunmuyor.') : empty('Henüz prosedür yok', 'Sorumlu olduğunuz prosedürleri ekleyin, kontrol zamanını panel takip etsin.');
+      return paged('pr', r, (r) => `<div class="card tcard"><table class="tp"><thead><tr><th>Prosedür</th><th>Son kontrol</th><th>Sonraki</th><th>Durum</th><th></th></tr></thead><tbody>${r.map(([p, s]) => {
+        const safe = /^https?:\/\//i.test(p.link || '');
+        return `<tr><td><b style="font-weight:500">${esc(p.name)}</b><div class="meta">${p.code ? `<span>${esc(p.code)}</span>` : ''}${catTag(p)}${safe ? `<a href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Bağlantıyı aç</a>` : ''}</div>${p.description ? `<div class="desc">${esc(p.description)}</div>` : ''}${fileBox('procedures', p.id)}</td>
+          <td data-l="Son kontrol">${s.last ? `<span>${fd(s.last.created_at)}, ${ft(s.last.created_at)}${s.last.note ? `<br><span class="mute small">${esc(s.last.note)}</span>` : ''}</span>` : '<span class="mute">Yok</span>'}</td><td data-l="Sonraki">${s.next ? fd(s.next.toISOString()) : '<span class="mute">Yok</span>'}</td><td data-l="Durum">${procTag(s)}</td>
+          <td class="act"><button class="btn sm" data-act="pcheck" data-id="${p.id}">Kontrol ettim</button> ${eb('phist', p.id, 'Kontrol geçmişi', 'todo')}${eb('proc', p.id)}</td></tr>`;
+      }).join('')}</tbody></table></div>`);
+    },
+  },
+  siparisler: {
+    top: () => head('Satın Alma', 'Siparişleriniz ve gerekçeleri.', addBtn('order', 'Yeni sipariş')) + `<div class="bar">${seg('os', [['', 'Tümü'], ...pick(OST)], F.os || '')}${catSel('oc', 'orders')}${search('oq')}</div>`,
+    list: () => {
+      const r = S.orders.filter((o) => (!F.os || o.status === F.os) && (!F.oc || o.category_id === F.oc) && hit(F.oq, o.product, o.supplier, o.reason, o.note)).sort((a, b) => by('order_date', -1)(a, b) || by('created_at', -1)(a, b));
+      if (!r.length) return S.orders.length ? empty('Sonuç yok', 'Bu filtreye uyan sipariş bulunmuyor.') : empty('Henüz sipariş yok', 'İlk siparişinizi ekleyin veya bir teklifi siparişe dönüştürün.');
+      return paged('o', r, (r) => `<div class="card tcard"><table class="to"><thead><tr><th>Ürün</th><th>Firma</th><th>Miktar</th><th class="num">Tutar</th><th>Tarih</th><th>Durum</th><th></th></tr></thead><tbody>${r.map((o) => `<tr><td><b style="font-weight:500">${esc(o.product)}</b>${o.reason ? `<div class="desc">Gerekçe: ${esc(o.reason)}</div>` : ''}${o.note ? `<div class="desc">Not: ${esc(o.note)}</div>` : ''}<div class="meta">${catTag(o)}${o.folder_id ? `<a href="#/teklifler/${o.folder_id}">Teklifleri gör</a>` : ''}</div>${fileBox('orders', o.id)}</td>
+        <td ${o.supplier ? 'data-l="Firma"' : ''}>${esc(o.supplier)}</td><td ${o.quantity ? 'data-l="Miktar"' : ''}>${esc(o.quantity)}</td><td class="num" ${o.amount != null ? 'data-l="Tutar"' : ''}>${money(o.amount, o.currency)}</td><td ${o.order_date ? 'data-l="Tarih"' : ''}>${fd(o.order_date)}</td><td data-l="Durum">${tag(OST, o.status)}</td><td class="act">${eb('order', o.id)}</td></tr>`).join('')}</tbody></table></div>`);
+    },
+  },
+  teklifler: {
+    top: () => head('Teklifler', 'Her ürün için bir klasör, içinde firmalardan gelen teklifler.', addBtn('folder', 'Yeni klasör')) + `<div class="bar">${seg('fs', [['', 'Tümü'], ...pick(FST)], F.fs || '')}${catSel('fc', 'folders')}${search('fq')}</div>`,
+    list: () => {
+      const r = S.folders.filter((f) => (!F.fs || f.stage === F.fs) && (!F.fc || f.category_id === F.fc) && hit(F.fq, f.name, f.purpose, f.destination, f.reason, ...S.offers.filter((o) => o.folder_id === f.id).map((o) => o.company))).sort(by('created_at', -1));
+      if (!r.length) return S.folders.length ? empty('Sonuç yok', 'Bu filtreye uyan klasör bulunmuyor.') : empty('Henüz teklif klasörü yok', 'Teklif topladığınız ürün için bir klasör açın.');
+      return paged('f', r, (r) => `<div class="fold">${r.map((f) => {
+        const os = S.offers.filter((o) => o.folder_id === f.id), sel = os.find((o) => o.selected);
+        return `<a href="#/teklifler/${f.id}"><div class="fh">${ic('folder')}<b>${esc(f.name)}</b></div>${tag(FST, f.stage)} ${catTag(f)}<div class="meta" style="margin-top:9px"><span>${os.length} teklif</span><span>${fd(f.created_at)}</span></div>${sel ? `<div class="meta"><span>Seçilen: ${esc(sel.company)}${sel.amount != null ? ', ' + money(sel.amount, sel.currency) : ''}</span></div>` : ''}</a>`;
+      }).join('')}</div>`);
+    },
+  },
+  ayarlar: (tab) => {
+    tab = ['checklist', 'kategoriler', 'ai', 'genel'].includes(tab) ? tab : 'checklist';
+    const tabs = `<div class="bar"><div class="seg">${[['checklist', 'Checklist listeleri'], ['kategoriler', 'Kategoriler'], ['ai', 'Yapay zekâ'], ['genel', 'Hesap']].map(([k, l]) => `<button data-act="go" data-v="#/ayarlar/${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div></div>`;
+    const quick = (t, extra, ph) => `<form class="inl" data-quick="${t}" ${extra}><input name="v" placeholder="${ph}" aria-label="${ph}" required autocomplete="off"><button class="btn" aria-label="Ekle">${ic('plus')}Ekle</button></form>`;
+    const mv = (t, id, i, n) => `<button class="ib s" data-act="move" data-t="${t}" data-id="${id}" data-v="-1" aria-label="Yukarı taşı" ${i ? '' : 'disabled'}>${ic('up')}</button><button class="ib s" data-act="move" data-t="${t}" data-id="${id}" data-v="1" aria-label="Aşağı taşı" ${i < n - 1 ? '' : 'disabled'}>${ic('down')}</button>`;
+    let b;
+    if (tab === 'checklist') {
+      b = lists().map((l, li, la) => `<section class="card"><div class="ch cl"><h2>${esc(l.name)}</h2><span class="tag g">${Period.NAMES[l.period]}</span><div class="r"><span class="mv">${mv('cl_lists', l.id, li, la.length)}</span>${eb('list', l.id, 'Listeyi düzenle')}</div></div>
+        ${items(l.id).map((i, x, a) => `<div class="set-i"><span>${esc(i.text)}</span>${mv('cl_items', i.id, x, a.length)}${eb('item', i.id, 'Maddeyi düzenle')}</div>`).join('')}${quick('cl_items', `data-list="${l.id}"`, 'Yeni kontrol maddesi')}</section>`).join('') || empty('Henüz liste yok', 'Haftalık veya aylık ilk listenizi oluşturun.');
+    } else if (tab === 'kategoriler') {
+      b = `<div class="grid2">${[['tasks', 'İşler'], ['procedures', 'Prosedürler'], ['orders', 'Satın alma'], ['folders', 'Teklifler']].map(([t, l]) => `<section class="card"><div class="ch"><h2>${l}</h2></div>${cats(t).map((c) => `<div class="set-i"><span>${esc(c.name)}</span>${eb('cat', c.id)}</div>`).join('') || '<p class="mute small none">Kategori yok.</p>'}${quick('categories', `data-type="${t}"`, 'Yeni kategori')}</section>`).join('')}</div>`;
+    } else if (tab === 'ai') {
+      const n = AIT.reduce((a, t) => a + S[t].filter((r) => !r.category_id).length, 0);
+      b = `<section class="card"><div class="row" style="align-items:center"><div class="t"><b>Yapay zekâ</b><div class="meta">Yazım hatalarını düzeltir, kategori seçer, sesinizi yazıya çevirir ve faaliyet özetini yazar.</div></div><button class="btn sm" data-act="aitog" role="switch" aria-checked="${S.ai}">${S.ai ? 'Açık' : 'Kapalı'}</button></div>
+        <div class="row" style="align-items:center"><div class="t"><b>Kategorisiz kayıtlar</b><div class="meta">${n ? `${n} kayıt bekliyor.` : 'Bekleyen kayıt yok.'}</div></div>${n && S.ai ? `<button class="btn sm" data-act="aiall" ${F.busy ? 'disabled' : ''}>${F.busy ? 'Çalışıyor' : 'Sınıflandır'}</button>` : ''}</div>
+        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Eklediğiniz dosyalar, teklif tutarları ve şifreniz gönderilmez.</div></div></div>
+        <div class="row"><div class="t"><b>Nasıl öğrenir</b><div class="desc">Yanlış seçilen kategoriyi düzelttiğinizde sonraki seçimlerde örnek alınır.</div></div></div></section>`;
+    } else {
+      b = `<section class="card">${[['Ad', S.name ? esc(S.name) : 'Belirtilmedi', '<button class="btn sm" data-act="name">Değiştir</button>'],
+        ['Şifre', 'Değiştirince diğer cihazlardaki oturumlar kapanır.', '<button class="btn sm" data-act="pass">Değiştir</button>'],
+        ['Yedek', 'Tüm kayıtları tek dosya olarak indirir. Eklediğiniz belgeler yedeğe dahil değildir.', '<button class="btn sm" data-act="backup">İndir</button>'],
+        ['Oturum', 'Bu cihazdaki oturumu kapatır.', '<button class="btn sm" data-act="logout">Çıkış yap</button>'],
+      ].map(([x, y, z]) => `<div class="row" style="align-items:center"><div class="t"><b>${x}</b><div class="meta">${y}</div></div>${z}</div>`).join('')}</section>`;
+    }
+    return head('Ayarlar', '', tab === 'checklist' ? addBtn('list', 'Yeni liste') : '') + tabs + b;
+  },
+};
+function folderPage(id) {
+  const f = find('folders', id);
+  if (!f) return empty('Klasör bulunamadı', 'Silinmiş olabilir.', '<a class="btn" href="#/teklifler">Tekliflere dön</a>');
+  const os = S.offers.filter((o) => o.folder_id === id).sort((a, b) => (b.selected - a.selected) || by('offer_date', -1)(a, b));
+  const kv = [['Teklifin amacı', f.purpose], ['Nereye alınıyor', f.destination], ['Neden alınıyor', f.reason], ['Son durum / not', f.note]].filter((x) => x[1]);
+  const od = S.orders.filter((o) => o.folder_id === id);
+  return `<a class="back" href="#/teklifler">${ic('left')}Teklifler</a>` + head(esc(f.name), '', `<button class="btn" data-act="folder" data-id="${id}">${ic('edit')}Düzenle</button>${addBtn('offer', 'Teklif ekle', `data-fid="${id}"`)}`)
+    + `<section class="card"><div class="ch cl" style="margin-bottom:${kv.length ? 14 : 0}px"><h2>Bilgiler</h2>${catTag(f)}<div class="r"><select data-stage="${id}" aria-label="Aşama" style="height:36px;width:auto">${pick(FST).map(([k, l]) => `<option value="${k}" ${k === f.stage ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+      ${kv.length ? `<dl class="kv">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : ''}${od.length ? `<p class="small mute" style="margin-top:12px">Bu klasörden sipariş oluşturuldu: ${od.map((o) => esc(o.product)).join(', ')}. <a href="#/siparisler">Siparişlere git</a></p>` : ''}${fileBox('folders', id)}</section>
+    ${os.length ? `<div class="card tcard"><table class="tf"><thead><tr><th>Firma</th><th class="num">Tutar</th><th>Tarih</th><th>Geçerlilik</th><th></th></tr></thead><tbody>${os.map((o) => {
+      const old = o.valid_until && o.valid_until < isoDay();
+      return `<tr><td><b style="font-weight:500">${esc(o.company)}</b> ${o.selected ? '<span class="tag g">Seçilen teklif</span>' : ''}${o.note ? `<div class="desc">${esc(o.note)}</div>` : ''}${fileBox('offers', o.id)}</td>
+      <td class="num" ${o.amount != null ? 'data-l="Tutar"' : ''}>${o.amount != null ? `<span>${money(o.amount, o.currency)}${VAT[o.vat] ? `<br><span class="mute small">${VAT[o.vat]}</span>` : ''}</span>` : ''}</td><td ${o.offer_date ? 'data-l="Tarih"' : ''}>${fd(o.offer_date)}</td><td ${o.valid_until ? 'data-l="Geçerlilik"' : ''}>${o.valid_until ? `<span class="${old ? 'tag r' : ''}">${fd(o.valid_until)}${old ? ', süresi doldu' : ''}</span>` : ''}</td>
+      <td class="act"><button class="btn sm" data-act="${o.selected ? 'toorder' : 'select'}" data-id="${o.id}">${o.selected ? 'Siparişe dönüştür' : 'Seç'}</button> ${o.selected ? eb('select', o.id, 'Seçimi kaldır', 'x') : ''}${eb('offer', o.id)}</td></tr>`;
+    }).join('')}</tbody></table></div>` : `<div style="margin-top:14px">${empty('Bu klasörde teklif yok', 'Firma adı, tutar ve teklif dosyasını ekleyin.')}</div>`}`;
+}
+
+// ---------- Çerçeve ----------
+const NAV = [['Genel', [['', 'Anasayfa', 'home'], ['rapor', 'Faaliyet Raporu', 'report']]], ['İşler', [['yapilacaklar', 'Yapılacak İşler', 'todo'], ['yapilanlar', 'Yaptığım İşler', 'done']]],
+  ['Kontroller', [['checklist', 'Checklist', 'list'], ['prosedurler', 'Prosedürler', 'doc']]], ['Satın alma', [['siparisler', 'Siparişlerim', 'cart'], ['teklifler', 'Teklifler', 'folder']]]];
+const LOGO = `<span class="logo">${ic('check')}</span>`;
+let page = '', lastRoute = null;
+function shell() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const cnt = { yapilacaklar: openTasks().length, prosedurler: S.procedures.filter((p) => procState(p).due).length,
+    checklist: lists().reduce((a, l) => { const k = Period.key(l.period, new Date()); return a + items(l.id).filter((i) => !chk(i.id, k)).length; }, 0) };
+  const link = ([k, l, i]) => `<a class="nav ${k === page ? 'on' : ''}" href="#/${k}" ${k === page ? 'aria-current="page"' : ''}>${ic(i)}${l}${cnt[k] ? `<span class="n" aria-label="${cnt[k]} bekleyen">${cnt[k]}</span>` : ''}</a>`;
+  const bot = (k, l, i) => `<a href="#/${k}" class="${k === page ? 'on' : ''}">${ic(i)}${l}</a>`;
+  return `<div class="app"><aside class="side" id="side"><div class="brand">${LOGO}<div><b>Panelim</b><small>Kişisel iş takibi</small></div></div>
+    <nav aria-label="Menü">${NAV.map(([t, l]) => `<h3>${t}</h3>${l.map(link).join('')}`).join('')}</nav><div class="foot">${link(['ayarlar', 'Ayarlar', 'gear'])}</div></aside><div id="scrim" class="scrim" data-act="menu" hidden></div>
+    <div class="main"><header class="top"><span class="m-brand">Panelim</span><span class="date">${new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', weekday: 'long' })}</span><button class="ib" data-act="theme" aria-label="${dark ? 'Açık' : 'Koyu'} tema" title="${dark ? 'Açık' : 'Koyu'} tema">${ic(dark ? 'sun' : 'moon')}</button></header>
+    <main class="page" id="page"></main></div>
+    <nav class="bottom" aria-label="Alt menü">${bot('', 'Ana', 'home')}${bot('yapilacaklar', 'İşler', 'todo')}${bot('checklist', 'Checklist', 'list')}${bot('teklifler', 'Teklifler', 'folder')}<button data-act="menu">${ic('menu')}Menü</button></nav></div>`;
+}
+function render() {
+  if (!S) return;
+  const [p = '', a] = location.hash.replace(/^#\/?/, '').split('/');
+  page = Object.hasOwn(PAGES, p) ? p : '';
+  const route = page + '/' + (a || ''), y = scrollY;
+  // Arka planda yenilenirken yarım kalan yazı kaybolmasın
+  const same = route === lastRoute, qf = same && $('form.quick'), ae = document.activeElement;
+  const keep = qf && { v: [...qf.elements].filter((x) => x.name).map((x) => [x.name, x.value]), open: $('.qd', qf)?.hidden === false };
+  const foc = same && ae && $('#page')?.contains(ae) && (ae.name && ae.closest('form.quick') ? `form.quick [name=${ae.name}]` : ae.dataset?.f ? `[data-f=${ae.dataset.f}]` : ae.dataset?.rep ? '[data-rep]' : null);
+  const sel = foc && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null, rep = foc === '[data-rep]' ? ae.value : null;
+  const sideY = $('#side')?.scrollTop || 0;
+  $('#root').innerHTML = shell();
+  $('#side').scrollTop = sideY;
+  const pg = page === 'teklifler' && a ? folderPage(a) : typeof PAGES[page] === 'function' ? PAGES[page](a) : PAGES[page].top() + `<div id="list">${PAGES[page].list()}</div>`;
+  $('#page').innerHTML = pg;
+  if (keep && $('form.quick')) {
+    const f = $('form.quick');
+    keep.v.forEach(([n, v]) => { if (f.elements[n]) f.elements[n].value = v; });
+    if (keep.open) ACT.qmore();
+  }
+  if (foc && $(foc)) { const x = $(foc); if (rep != null) x.value = rep; x.focus({ preventScroll: true }); if (sel) try { x.setSelectionRange(...sel); } catch { /* bazı alanlar desteklemez */ } }
+  if (rec) drawMic();
+  scrollTo(0, route === lastRoute ? y : 0);
+  lastRoute = route;
+}
+
+function reportForm() {
+  const n = new Date(), first = isoDay(new Date(n.getFullYear(), n.getMonth(), 1));
+  form({
+    title: 'Checklist raporu', btn: 'PDF indir', ok: 'Rapor hazır',
+    fields: [{ k: 'listId', l: 'Liste', t: 'sel', req: 1, w: 1, def: '*', opts: [['*', 'Tüm listeler'], ...S.cl_lists.map((l) => [l.id, l.name + (l.deleted_at ? ' (kapalı)' : '')])] },
+      { k: 'from', l: 'Başlangıç', t: 'date', req: 1, def: first }, { k: 'to', l: 'Bitiş', t: 'date', req: 1, def: isoDay() }],
+    save: async (d) => {
+      const from = asDate(d.from), to = asDate(d.to);
+      if (from > to) throw new Error('Başlangıç, bitişten sonra olamaz.');
+      if (to - from > 800 * 864e5) throw new Error('En fazla iki yıllık rapor alabilirsiniz.');
+      await needReport();
+      await window.Report.pdf(S, { listId: d.listId === '*' ? null : d.listId, from, to });
+    },
+  });
+}
+
+const needReport = async () => {
+  if (!window.Report) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = '/report.js'; s.onload = ok; s.onerror = () => no(new Error('Rapor bileşeni yüklenemedi.')); document.head.append(s); });
+};
+const busy = (fn, ok) => run(async () => { F.busy = true; render(); try { await fn(); } finally { F.busy = false; render(); } }, ok);
+const saveRep = async (id, text, marks) => {
+  const r = S.reports.find((x) => x.id === id), m = marks ? JSON.stringify(marks) : r?.marks || '[]';
+  await api('report', 'POST', { id, text, marks: JSON.parse(m) });
+  if (r) Object.assign(r, { text, marks: m }); else S.reports.push({ id, text, marks: m });
+};
+
+// ---------- Sesle yazma: en çok 60 saniye, kayıt saklanmaz ----------
+let rec = null;
+const drawMic = () => document.querySelectorAll('.mic').forEach((b) => {
+  b.classList.toggle('rec', !!rec); b.disabled = !!rec?.wait;
+  b.innerHTML = rec?.wait ? 'Yazılıyor' : rec ? `${ic('stop')}${Math.floor(rec.sec / 60)}:${p2(rec.sec % 60)}` : ic('mic');
+  b.setAttribute('aria-label', rec ? 'Kaydı bitir' : 'Sesle yaz');
+});
+async function toWav64(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext, ac = new AC();
+  let buf;
+  try { buf = await ac.decodeAudioData(await blob.arrayBuffer()); } finally { ac.close(); }
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buf.duration * 16000)), 16000), src = off.createBufferSource();
+  src.buffer = buf; src.connect(off.destination); src.start();
+  const f = (await off.startRendering()).getChannelData(0), v = new DataView(new ArrayBuffer(44 + f.length * 2));
+  const w = (o, x) => [...x].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + f.length * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, f.length * 2, true);
+  for (let i = 0; i < f.length; i++) { const x = Math.max(-1, Math.min(1, f[i])); v.setInt16(44 + i * 2, x < 0 ? x * 32768 : x * 32767, true); }
+  return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(new Blob([v])); });
+}
+async function startRec() {
+  let st;
+  try { st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch (e) {
+    toast(e.name === 'NotAllowedError' ? 'Mikrofon izni verilmedi. Tarayıcı veya telefon ayarlarından izin verin.' : 'Mikrofon açılamadı.', true); return;
+  }
+  const mr = new MediaRecorder(st), parts = [], me = { sec: 0, wait: false, drop: false };
+  const end = () => { clearInterval(me.t); st.getTracks().forEach((x) => x.stop()); };
+  me.stop = () => { if (mr.state !== 'inactive') { me.wait = true; mr.stop(); drawMic(); } };
+  me.cancel = () => { me.drop = true; if (mr.state !== 'inactive') mr.stop(); end(); rec = null; };
+  mr.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+  mr.onstop = async () => {
+    end();
+    if (me.drop) return;
+    try {
+      if (me.sec < 1) throw new Error('Kayıt çok kısa oldu. Konuşup bitince düğmeye yeniden basın.');
+      let a;
+      try { a = await toWav64(new Blob(parts, { type: mr.mimeType })); } catch { throw new Error('Ses kaydı okunamadı. Tekrar deneyin.'); }
+      const { text } = await api('ai/speech', 'POST', new Blob([a], { type: 'text/plain' }));
+      if (me.drop) return;
+      if (!text) throw new Error('Konuşma algılanamadı. Tekrar deneyin.');
+      const i = $('form.quick [name=title]');
+      if (i) { i.value = (i.value.trim() + ' ' + text).trim(); i.focus({ preventScroll: true }); toast('Kontrol edip Ekle düğmesine basın'); }
+    } catch (e) { if (!me.drop) toast(e.message, true); } finally { if (rec === me) rec = null; drawMic(); }
+  };
+  rec = me; mr.start();
+  me.t = setInterval(() => { me.sec++; if (me.sec >= 60) me.stop(); else drawMic(); }, 1000);
+  drawMic();
+}
+const ACT = {
+  qmore: () => { const d = $('.quick .qd'); d.hidden = !d.hidden; $('.quick [data-act=qmore]').setAttribute('aria-expanded', !d.hidden); },
+  rtype: (d) => { F.rt = d.v; F.rd = ''; render(); },
+  roff: (d) => { F.rd = move1(F.rt || 'haftalik', F.rd, d.v); render(); },
+  dmove: (d) => { F.dd = move1(F.dv, F.dd, d.v); resetPages(); render(); },
+  pg: (d) => { F['p_' + d.k] = Number(d.v); render(); $('#list').scrollIntoView({ block: 'start' }); },
+  ansx: () => { F.ans = null; render(); },
+  unmark: (d) => run(async () => { const A = actNow(), R = repOf(A); await saveRep(repId(A), R.text, R.marks.map((t) => t.id).filter((i) => i !== d.id)); render(); }),
+  mic: () => (rec ? rec.stop() : startRec()),
+  actpdf: () => run(async () => { await needReport(); const A = actNow(); A.marks = repOf(A).marks.map((t) => ({ ...t, cat: cat(t.category_id) })); await window.Report.activity(S, A, $('[data-rep]').value.trim()); }, 'Rapor hazır'),
+  aisum: () => {
+    const A = actNow(), go = () => busy(async () => {
+      const r = await aiReport(A);
+      await saveRep(repId(A), r.text, r.marks);
+    }, 'Özet yazıldı, kontrol edip düzenleyin');
+    if (!A.done.length && !A.checks && !A.procs.length) toast('Bu dönemde özetlenecek kayıt yok.', true);
+    else if ($('[data-rep]').value.trim()) confirmBox('Mevcut özet değişsin mi?', 'Yazdığınız özetin yerine yapay zekânın yazdığı metin gelir.', go, 'Değiştir');
+    else go();
+  },
+  aitog: () => run(async () => { await api('ai-setting', 'POST', { on: !S.ai }); await refresh(); }),
+  aiall: async () => {
+    await busy(async () => {
+      for (const t of AIT) for (const r of S[t].filter((x) => !x.category_id)) await api('ai/entry', 'POST', { table: t, id: r.id });
+    }, 'Kayıtlar sınıflandırıldı');
+    run(refresh);
+  },
+  menu: () => { const o = $('#side').classList.toggle('open'); $('#scrim').hidden = !o; },
+  go: (d) => { location.hash = d.v; },
+  theme: () => { applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); render(); },
+  filter: (d) => { F[d.k] = d.v; resetPages(); render(); },
+  task: (d) => FORMS.task(d.id), proc: (d) => FORMS.proc(d.id), order: (d) => FORMS.order(d.id), folder: (d) => FORMS.folder(d.id),
+  offer: (d) => FORMS.offer(d.id, d.fid), list: (d) => FORMS.list(d.id), item: (d) => FORMS.item(d.id), cat: (d) => FORMS.cat(d.id), report: reportForm,
+  toggle: (d) => run(async () => {
+    const t = find('tasks', d.id), fin = t.status !== 'bitti';
+    await api('t/tasks/' + t.id, 'PUT', { status: fin ? 'bitti' : 'yapilacak', done_at: fin ? new Date().toISOString() : null });
+    await refresh(); toast(fin ? 'Yaptığım İşler listesine taşındı' : 'Yapılacaklara geri alındı');
+  }),
+  off: (d) => { offs[d.id] = Math.min(0, (offs[d.id] || 0) + Number(d.v)); render(); },
+  check: (d) => {
+    const c = chk(d.id, d.k), go = async (v) => { await api('check', 'POST', { item_id: d.id, period_key: d.k, checked: v }); await refresh(); };
+    if (c) confirmBox('İşareti kaldırmak istiyor musunuz?', `${fd(c.checked_at)} ${ft(c.checked_at)} tarihli kayıt ve notu silinir.`, () => go(false), 'Kaldır');
+    else run(() => go(true));
+  },
+  cnote: (d) => form({ title: 'Kontrol notu', fields: [{ k: 'note', l: 'Not', t: 'area', w: 1 }], row: chk(d.id, d.k), save: async (v) => { await api('check', 'POST', { item_id: d.id, period_key: d.k, note: v.note }); await refresh(); } }),
+  pcheck: (d) => form({ title: find('procedures', d.id).name, btn: 'Kontrol ettim', fields: [{ k: 'note', l: 'Not', t: 'area', w: 1 }], save: async (v) => { await api('t/procedure_checks', 'POST', { procedure_id: d.id, note: v.note }); await refresh(); } }),
+  phist: (d) => {
+    const h = S.procedure_checks.filter((c) => c.procedure_id === d.id).sort(by('created_at', -1));
+    dlg.innerHTML = `<form method="dialog"><div class="dh"><h2>Kontrol geçmişi</h2></div><div class="db">${h.map((c) => `<div class="row"><div class="t"><b>${fd(c.created_at)}, saat ${ft(c.created_at)}</b>${c.note ? `<div class="desc">${esc(c.note)}</div>` : ''}</div><button type="button" class="ib s" data-act="delpc" data-id="${c.id}" aria-label="Kaydı sil">${ic('trash')}</button></div>`).join('') || '<p class="mute">Henüz kontrol kaydı yok.</p>'}</div><div class="df"><button class="btn">Kapat</button></div></form>`;
+    dlg.showModal();
+  },
+  delpc: (d) => confirmBox('Kontrol kaydı silinsin mi?', 'Bu işlem geri alınamaz.', async () => { await api('t/procedure_checks/' + d.id, 'DELETE'); await refresh(); }),
+  delfile: (d) => confirmBox('Dosya silinsin mi?', `${S.files.find((f) => f.id === d.id)?.name} kalıcı olarak silinir.`, async () => { await api('files/' + d.id, 'DELETE'); await refresh(); }),
+  select: (d) => run(async () => { await api('select-offer', 'POST', { id: d.id }); await refresh(); }),
+  toorder: (d) => {
+    const o = find('offers', d.id), f = find('folders', o.folder_id);
+    FORMS.order(null, { product: f.name, supplier: o.company, amount: o.amount, currency: o.currency, reason: f.reason || f.purpose, status: 'siparis', folder_id: f.id },
+      () => api('t/folders/' + f.id, 'PUT', { stage: 'alindi' }));
+  },
+  move: (d) => run(async () => {
+    const arr = d.t === 'cl_lists' ? lists() : items(find('cl_items', d.id).list_id), i = arr.findIndex((x) => x.id === d.id), j = i + Number(d.v);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    await Promise.all(arr.map((x, n) => (x.sort === n ? null : api(`t/${d.t}/${x.id}`, 'PUT', { sort: n }))));
+    await refresh();
+  }),
+  name: () => form({ title: 'Ad', fields: [{ k: 'name', l: 'Adınız', w: 1 }], row: S, save: async (v) => { await api('name', 'POST', v); await refresh(); } }),
+  pass: () => form({
+    title: 'Şifre değiştir', fields: [{ k: 'a', l: 'Mevcut şifre', t: 'password', ac: 'current-password', req: 1, w: 1 }, { k: 'b', l: 'Yeni şifre', t: 'password', req: 1, w: 1 }, { k: 'c', l: 'Yeni şifre (tekrar)', t: 'password', req: 1, w: 1 }],
+    save: async (v) => {
+      if (v.b !== v.c) throw new Error('Yeni şifreler aynı değil.');
+      const s = newSalt(), st = await api('state');
+      // Yanlış şifre uyarısında oturum kapanmasın diye S geçici olarak bırakılır
+      const keep = S; S = null;
+      try { await api('password', 'POST', { key: await derive(v.a, st.salt), newKey: await derive(v.b, s), newSalt: s }); } finally { S = keep; }
+    },
+  }),
+  backup: () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }));
+    a.download = `panel-yedek_${isoDay()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  },
+  logout: () => run(async () => { await api('logout', 'POST'); S = null; boot(); }),
+};
+
+document.addEventListener('click', (e) => {
+  if (e.target === dlg) { if (!$('.fgrid', dlg)) dlg.close(); return; }
+  const b = e.target.closest('[data-act]');
+  if (b) { ACT[b.dataset.act](b.dataset); return; }
+  if (e.target.closest('.side a')) { $('#side').classList.remove('open'); $('#scrim').hidden = true; }
+});
+document.addEventListener('input', (e) => {
+  const k = e.target.dataset?.f;
+  if (k) { F[k] = e.target.value; resetPages(); $('#list').innerHTML = PAGES[page].list(); }
+});
+document.addEventListener('change', (e) => {
+  const el = e.target, d = el.dataset;
+  if (d.jump) {
+    if (!el.value || el.value > isoDay()) { render(); return; }
+    F[d.jump] = el.value; resetPages();
+    if (d.jump === 'rf' && F.rz && F.rz < el.value) F.rz = el.value;
+    if (d.jump === 'rz' && (F.rf || isoDay(Period.start('aylik', new Date()))) > el.value) F.rf = el.value;
+    render();
+  }
+  if (d.rep) run(() => saveRep(d.rep, el.value), 'Özet kaydedildi');
+  if (d.stage) run(async () => { await api('t/folders/' + d.stage, 'PUT', { stage: el.value }); await refresh(); }, 'Aşama güncellendi');
+  if (d.up && el.files.length) run(async () => {
+    const fs = [...el.files];
+    const big = fs.find((f) => f.size > 20 * 1024 * 1024);
+    if (big) throw new Error(`${big.name} 20 MB sınırını aşıyor.`);
+    toast('Dosya yükleniyor');
+    try {
+      for (const f of fs) await api(`files?owner=${d.up}&id=${d.id}`, 'POST', f, { 'content-type': f.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name) });
+    } finally { await refresh(); }
+  }, 'Dosya eklendi');
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.dataset.ask) {
+    e.preventDefault();
+    const q = e.target.elements.title.value.trim();
+    if (!q || F.busy) return;
+    busy(async () => {
+      const g = await api('ai/range', 'POST', { q, today: isoDay() });
+      const to = g.to > isoDay() ? isoDay() : g.to;
+      if (g.from > to) throw new Error('Sorduğunuz dönem gelecekte görünüyor.');
+      F.rt = 'ozel'; F.rf = g.from; F.rz = to; F.ans = null;
+      const A = actNow();
+      if (!A.done.length && !A.checks && !A.procs.length && !A.late.length) { F.ans = { q, text: `${A.label} arasında kayıt bulunmuyor.`, marks: [] }; return; }
+      F.ans = { q, ...(await aiReport(A, q)) };
+    });
+    return;
+  }
+  const st = e.target.dataset.line;
+  if (st) {
+    e.preventDefault();
+    const f = e.target, el = f.elements, title = el.title.value.trim();
+    if (!title || f.dataset.busy) return;
+    f.dataset.busy = 1;
+    const cid = el.category_id.value;
+    run(async () => {
+      let r;
+      try {
+        r = await api('t/tasks', 'POST', { title, description: el.description.value, category_id: cid, priority: 'normal', status: st,
+          ...(st === 'bitti' ? { done_at: el.done_at.value ? new Date(el.done_at.value).toISOString() : new Date().toISOString() } : { due: el.due.value }) });
+      } finally { delete f.dataset.busy; }
+      f.reset(); $('.qd', f).hidden = true;
+      await refresh(); $('form.quick [name=title]')?.focus({ preventScroll: true });
+      aiCat('tasks', r.id, true);
+    }, 'Eklendi');
+    return;
+  }
+  const q = e.target.dataset.quick;
+  if (!q) return;
+  e.preventDefault();
+  const v = e.target.elements.v.value.trim(), d = e.target.dataset, sel = `form[data-quick="${q}"]` + (d.list ? `[data-list="${d.list}"]` : `[data-type="${d.type}"]`);
+  if (!v || e.target.dataset.busy) return;
+  e.target.dataset.busy = 1;
+  run(async () => {
+    try { await api('t/' + q, 'POST', q === 'cl_items' ? { list_id: d.list, text: v, sort: items(d.list).length } : { type: d.type, name: v, sort: cats(d.type).length }); } finally { delete d.busy; }
+    await refresh(); $(sel + ' input')?.focus();
+  }, 'Eklendi');
+});
+addEventListener('hashchange', () => {
+  rec?.cancel(); if (dlg.open) dlg.close(); render(); });
+// Uygulama öne gelince diğer cihazdaki değişiklikleri al
+let hid = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hid = Date.now();
+  else if (S && !dlg.open && !rec && Date.now() - hid > 36e5 && !$('form.quick [name=title]')?.value) location.reload();
+  else if (S && !dlg.open && Date.now() - hid > 30000) run(async () => { if (!['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) await refresh(); });
+});
+
+// ---------- Giriş ----------
+async function boot() {
+  let st;
+  try { st = await api('state'); } catch (e) {
+    $('#root').innerHTML = `<div class="auth"><form><h1>Bağlanılamadı</h1><p>${esc(e.message)}</p><button class="btn p">Tekrar dene</button></form></div>`;
+    $('#root form').onsubmit = (x) => { x.preventDefault(); boot(); };
+    return;
+  }
+  if (st.auth) {
+    try { await reload(); render(); } catch (e) { toast(e.message, true); }
+    return;
+  }
+  const s = !st.setup;
+  $('#root').innerHTML = `<div class="auth"><form>${LOGO}<h1>${s ? 'Panelinizi kurun' : 'Giriş yapın'}</h1><p>${s ? 'Panele yalnızca bu şifreyle girilir. Unutulursa sıfırlama e-postası yoktur, güvenli bir yere not edin.' : 'Devam etmek için şifrenizi yazın.'}</p><div class="err" role="alert"></div>
+    ${s ? field({ k: 'name', l: 'Adınız' }) : ''}<input type="text" name="u" value="panelim" autocomplete="username" hidden>${field({ k: 'p', l: 'Şifre', t: 'password', req: 1, ac: s ? 'new-password' : 'current-password' })}${s ? field({ k: 'p2', l: 'Şifre (tekrar)', t: 'password', req: 1 }) : ''}<button class="btn p">${s ? 'Paneli aç' : 'Giriş yap'}</button></form></div>`;
+  const f = $('#root form'), b = $('.btn', f), err = $('.err', f);
+  f.onsubmit = async (e) => {
+    e.preventDefault(); b.disabled = true; err.textContent = '';
+    try {
+      const p = f.elements.p.value;
+      if (s) {
+        if (p !== f.elements.p2.value) throw new Error('Şifreler aynı değil.');
+        const salt = newSalt();
+        await api('setup', 'POST', { name: f.elements.name.value, salt, key: await derive(p, salt) });
+      } else await api('login', 'POST', { key: await derive(p, st.salt) });
+      await reload(); render();
+    } catch (x) { err.textContent = x.message; b.disabled = false; }
+  };
+}
+boot();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();

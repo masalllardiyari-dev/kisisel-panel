@@ -1,0 +1,8 @@
+{
+  "name": "kisisel-panel",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "scripts": { "yayinla": "node yayinla.mjs", "dev": "wrangler dev" },
+  "devDependencies": { "wrangler": "4.177.0" }
+}
