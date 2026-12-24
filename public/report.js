@@ -91,6 +91,32 @@
     close(doc, `faaliyet-raporu_${A.key}.pdf`);
   }
 
+  // Prosedür taslağı
+  async function draft(D) {
+    const doc = await open({}, 'Doküman', '');
+    doc.deletePage(1); doc.addPage();
+    let y = 22;
+    const put = (t, size, bold, gap, x = M) => {
+      doc.setFont('Poppins', bold ? 'bold' : 'normal').setFontSize(size).setTextColor(23, 37, 42);
+      const h = size * 0.52;
+      for (const l of doc.splitTextToSize(t, W - M - x)) { if (y > 275) { doc.addPage(); y = 20; } doc.text(l, x, y); y += h; }
+      y += gap;
+    };
+    put(D.name, 16, true, 3);
+    if (D.info.length) { doc.autoTable({ ...BASE, startY: y, body: D.info, columnStyles: { 0: { cellWidth: 45, fontStyle: 'bold' } } }); y = doc.lastAutoTable.finalY + 10; }
+    D.sections.forEach((s, i) => {
+      if (y > 255) { doc.addPage(); y = 20; }
+      put(`${i + 1}. ${s.h}`, 12, true, 2);
+      for (const l of String(s.t || '').split(/\n+/).filter((x) => x.trim())) {
+        const b = /^\s*[-•*]\s+/.test(l);
+        if (b) { if (y > 275) { doc.addPage(); y = 20; } doc.setFont('Poppins', 'normal').setFontSize(10).text('•', M + 2, y); }
+        put(b ? l.replace(/^\s*[-•*]\s+/, '') : l.trim(), 10, false, 1.6, b ? M + 7 : M);
+      }
+      y += 4;
+    });
+    close(doc, D.file);
+  }
+
   async function pdf(S, { listId, from, to }) {
     const data = rows(S, listId, from, to);
     if (!data.length) throw new Error('Seçilen aralıkta raporlanacak kayıt yok.');
@@ -126,5 +152,5 @@
     const iso = (x) => Period.key('gunluk', x);
     close(doc, `checklist-raporu_${iso(from)}_${iso(to)}.pdf`);
   }
-  window.Report = { rows, pdf, activity };
+  window.Report = { rows, pdf, activity, draft };
 })();

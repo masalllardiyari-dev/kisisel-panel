@@ -1,6 +1,6 @@
 // Uygulama kabuğunu saklar; veriler (/api) her zaman sunucudan gelir.
-const CACHE = 'panel-v4';
-const SHELL = ['/', '/style.css', '/theme.js', '/period.js', '/app.js', '/report.js', '/manifest.webmanifest', '/icons/icon.svg',
+const CACHE = 'panel-v6';
+const SHELL = ['/', '/style.css', '/theme.js', '/period.js', '/app.js', '/docs.js', '/report.js', '/manifest.webmanifest', '/icons/icon.svg',
   '/fonts/poppins-Regular.woff2', '/fonts/poppins-Medium.woff2', '/fonts/poppins-SemiBold.woff2'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

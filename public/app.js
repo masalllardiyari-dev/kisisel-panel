@@ -66,10 +66,32 @@ async function api(path, method = 'GET', body, headers = {}) {
   if (!r.ok) throw new Error(d.error || 'Bir hata oluştu.');
   return d;
 }
-const reload = async () => { S = await api('all'); };
+// Silinen kayıt hemen gizlenir, 6 saniye içinde geri alınabilir; sonra sunucudan silinir
+let trash = null;
+const hideTrash = () => { if (trash) S[trash.table] = S[trash.table].filter((x) => !trash.ids.has(x.id)); };
+async function flushTrash(leaving) {
+  const t = trash;
+  if (!t) return;
+  trash = null; clearTimeout(t.timer);
+  const ids = [...t.ids], bulk = t.table === 'procedures' && ids.length > 1;
+  const url = bulk ? 'bulk-delete' : `t/${t.table}/${ids[0]}`;
+  if (leaving) { fetch('/api/' + url, { method: bulk ? 'POST' : 'DELETE', keepalive: true, credentials: 'same-origin', headers: { 'x-panel': '1', 'content-type': 'application/json' }, body: bulk ? JSON.stringify({ ids }) : undefined }); return; }
+  try { await api(url, bulk ? 'POST' : 'DELETE', bulk ? { ids } : undefined); } catch (e) { toast(`Silinemedi. ${e.message}`, true); await reload().catch(() => {}); render(); }
+}
+async function softDel(table, ids) {
+  const before = trash;
+  if (before) await flushTrash();
+  trash = { table, ids: new Set(ids), timer: setTimeout(() => flushTrash(), 6000) };
+  hideTrash(); render();
+  const t = $('#toast');
+  t.innerHTML = `<span>${ids.length > 1 ? `${ids.length} kayıt silindi` : 'Silindi'}</span><button data-act="undo">Geri al</button>`;
+  t.className = 'on act'; clearTimeout(tt); tt = setTimeout(() => { t.className = ''; }, 5800);
+}
+const reload = async () => { await flushDraft(); S = await api('all'); hideTrash(); };
 async function refresh() { await reload(); render(); }
 // Kategorisi seçilmeyen kaydı arka planda yapay zekâya sınıflandırtır
 const pending = new Set();
+const noCat = (r) => !r.category_id && !r.kind; // türü belli dokümanlar ayrıca kategori istemez
 const AIT = ['tasks', 'procedures', 'orders', 'folders'];
 async function aiCat(table, id, fix = false) {
   if (!S?.ai) return;
@@ -106,9 +128,9 @@ function field(f, v) {
   else inp = `<input type="${f.t || 'text'}" ${a} value="${esc(val)}" ${f.t === 'password' ? 'minlength="8" autocomplete="' + (f.ac || 'new-password') + '"' : 'autocomplete="off"'}>`;
   return `<label class="f ${f.w ? 'w' : ''}">${f.l}${f.req ? '' : ' <span class="o">(isteğe bağlı)</span>'}${inp}</label>`;
 }
-function form({ title, fields, row = {}, save, del, hint = '', ok = 'Kaydedildi', btn = 'Kaydet' }) {
+function form({ title, fields, row = {}, save, del, hint = '', after = '', ok = 'Kaydedildi', btn = 'Kaydet' }) {
   dlg.innerHTML = `<form><div class="dh"><h2>${esc(title)}</h2><button type="button" class="ib s" data-close aria-label="Kapat">${ic('x')}</button></div>
-    <div class="db"><div class="err" role="alert"></div>${hint}<div class="fgrid">${fields.map((f) => field(f, row[f.k])).join('')}</div></div>
+    <div class="db"><div class="err" role="alert"></div>${hint}${after}<div class="fgrid">${fields.map((f) => field(f, row[f.k])).join('')}</div></div>
     <div class="df">${del ? '<button type="button" class="btn d" data-del>Sil</button>' : ''}<button type="button" class="btn" data-close>Vazgeç</button><button class="btn p">${btn}</button></div></form>`;
   const el = $('form', dlg), err = $('.err', dlg), sub = $('.btn.p', dlg);
   el.onsubmit = async (e) => {
@@ -122,11 +144,12 @@ function form({ title, fields, row = {}, save, del, hint = '', ok = 'Kaydedildi'
         out[f.k] = f.t === 'money' ? parseMoney(v) : f.t === 'dt' ? (v ? new Date(v).toISOString() : null) : f.num ? Number(v) || null : v;
       }
       await save(out);
-      dlg.close(); toast(ok);
+      dlg.close(); if (ok) toast(ok);
     } catch (x) { err.textContent = x.message; err.scrollIntoView({ block: 'nearest' }); } finally { sub.disabled = false; }
   };
   dlg.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => dlg.close(); });
   if (del) $('[data-del]', dlg).onclick = del;
+  if ($('[data-split]', dlg)) $('[data-split]', dlg).onclick = (e) => splitTask(row.id, e.currentTarget);
   if ($('[data-raw]', dlg)) $('[data-raw]', dlg).onclick = () => {
     const o = JSON.parse(row.raw);
     el.elements.title.value = o.title; el.elements.description.value = o.description || ''; $('.hint', dlg).remove();
@@ -149,6 +172,7 @@ function crud(table, id, title, fields, delText, extra = {}, after) {
   try { raw = JSON.parse(row.raw || 'null'); } catch { /* yok say */ }
   form({
     hint: raw ? `<div class="hint"><p>Yapay zekâ yazımı düzeltti. Sizin yazdığınız: “${esc([raw.title, raw.description].filter(Boolean).join(' / '))}”</p><button type="button" class="btn sm" data-raw>Benim yazdığımı kullan</button></div>` : '',
+    after: table === 'tasks' && id ? '<button type="button" class="btn sm splitb" data-split>Bu kayıtta birden fazla iş var, ayır</button>' : '',
     title: id ? `${title} düzenle` : `Yeni ${title.toLocaleLowerCase('tr')}`, fields, row,
     save: async (d) => {
       if (table === 'tasks' && id) d.raw = null;
@@ -158,7 +182,7 @@ function crud(table, id, title, fields, delText, extra = {}, after) {
       await reload();
       if (after && !id) after(r.id);
       render();
-      if (AIT.includes(table) && !d.category_id) aiCat(table, r.id);
+      if (AIT.includes(table) && !d.category_id && !(table === 'procedures' && d.kind)) aiCat(table, r.id);
     },
     del: id && (() => confirmBox(`Bu kaydı silmek istiyor musunuz?`, delText || 'Bu işlem geri alınamaz.', async () => {
       await api(`t/${table}/${id}`, 'DELETE'); await reload();
@@ -169,6 +193,8 @@ function crud(table, id, title, fields, delText, extra = {}, after) {
 }
 const catF = (type) => ({ k: 'category_id', l: 'Kategori', t: 'sel', none: S.ai ? 'Yapay zekâ seçsin' : 'Seçilmedi', opts: cats(type).map((c) => [c.id, c.name]) });
 
+const KINDS = ['Prosedür', 'Talimat', 'Form', 'Politika', 'Yönerge', 'Plan', 'Süreç Akış Diyagramı', 'Görev Yetki ve Sorumluluk', 'Organizasyon Şeması', 'Yardımcı Doküman'];
+const DST = { taslak: ['Taslak', 'a'], kontrol: ['Kontrol edildi', 'b'], dosya: ['Dosyalandı', 'g'] };
 const FORMS = {
   task: (id, preset) => crud('tasks', id, 'İş', [
     { k: 'title', l: 'İş', t: 'area', req: 1, w: 1 }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
@@ -176,11 +202,33 @@ const FORMS = {
     { k: 'due', l: 'Son tarih', t: 'date' }, { k: 'status', l: 'Durum', t: 'sel', req: 1, def: 'yapilacak', opts: pick(TST) },
     ...((id && find('tasks', id).status === 'bitti') ? [{ k: 'done_at', l: 'Yapıldığı zaman', t: 'dt', req: 1 }] : []),
   ], 'İş ve ekli dosyaları kalıcı olarak silinir.', { row: preset, map: (d) => ({ ...d, title: d.title.replace(/\s+/g, ' ').trim(), done_at: d.status === 'bitti' ? d.done_at || find('tasks', id)?.done_at || new Date().toISOString() : null }) }),
-  proc: (id) => crud('procedures', id, 'Prosedür', [
-    { k: 'name', l: 'Prosedür adı', req: 1, w: 1 }, { k: 'code', l: 'Doküman no' }, catF('procedures'),
+  proc: (id) => crud('procedures', id, 'Doküman', [
+    { k: 'name', l: 'Doküman adı', t: 'area', req: 1, w: 1 }, { k: 'code', l: 'Doküman kodu' }, { k: 'kind', l: 'Türü', t: 'sel', opts: [...new Set([...KINDS, ...S.procedures.map((p) => p.kind).filter(Boolean)])].map((k) => [k, k]) },
     { k: 'period_months', l: 'Kontrol sıklığı', t: 'sel', num: 1, opts: [[1, 'Her ay'], [3, '3 ayda bir'], [6, '6 ayda bir'], [12, 'Yılda bir'], [24, '2 yılda bir']] },
-    { k: 'link', l: 'Bağlantı', t: 'url' }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
-  ], 'Prosedür, kontrol geçmişi ve ekli dosyaları kalıcı olarak silinir.'),
+    { k: 'rev', l: 'Revizyon no' }, { k: 'published', l: 'Yayımlanma tarihi', t: 'date' }, { k: 'revised', l: 'Revizyon tarihi', t: 'date' }, { k: 'scope', l: 'Kapsamı' }, catF('procedures'),
+    { k: 'link', l: 'Bağlantı', t: 'url' }, { k: 'description', l: 'Not', t: 'area', w: 1 },
+  ], 'Doküman, kontrol geçmişi ve ekli dosyaları kalıcı olarak silinir.'),
+  draft: (id) => {
+    const row = id ? find('drafts', id) : {};
+    form({
+      title: id ? 'Taslak bilgileri' : 'Yeni prosedür yaz', row, btn: id ? 'Kaydet' : S.ai ? 'Oluştur ve yazdır' : 'Oluştur', ok: id ? 'Kaydedildi' : 'Taslak oluşturuldu',
+      fields: [{ k: 'name', l: 'Doküman adı', req: 1, w: 1 }, { k: 'kind', l: 'Türü', t: 'sel', req: 1, def: 'Prosedür', w: 1, opts: KINDS.map((k) => [k, k]) },
+        ...(id ? [] : [{ k: 'heads', l: 'Ana başlıklar, her satıra bir tane', t: 'area', req: 1, w: 1, def: 'Amaç\nKapsam\nTanımlar\nSorumluluklar\nUygulama\nKayıtlar\nİlgili Dokümanlar' }]),
+        { k: 'notes', l: 'Bilmesi gerekenler: kim yapıyor, ne sıklıkta, hangi sistem', t: 'area', w: 1 }],
+      save: async (d) => {
+        const { heads, ...x } = d;
+        if (heads !== undefined) {
+          const l = heads.split('\n').map((h) => h.replace(/^\s*(\d+[.)]|[-•*])\s*/, '').trim()).filter(Boolean).slice(0, 40);
+          if (!l.length) throw new Error('En az bir başlık yazın.');
+          Object.assign(x, { sections: JSON.stringify(l.map((h) => ({ h, t: '' }))), status: 'taslak' });
+        }
+        const g = await api('t/drafts' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', x);
+        await reload();
+        if (id) render(); else { location.hash = '#/prosedurler/' + g.id; if (S.ai) setTimeout(() => writeDraft(g.id), 60); }
+      },
+      del: id && (() => confirmBox('Bu taslağı silmek istiyor musunuz?', 'Yazılan metin kalıcı olarak silinir. Dosyaladığınız doküman etkilenmez.', async () => { D = null; await api('t/drafts/' + id, 'DELETE'); await reload(); location.hash = '#/prosedurler'; render(); })),
+    });
+  },
   order: (id, preset, saved) => crud('orders', id, 'Sipariş', [
     { k: 'product', l: 'Ürün / hizmet', req: 1, w: 1 }, { k: 'reason', l: 'Gerekçe', t: 'area', w: 1 },
     { k: 'quantity', l: 'Adet / miktar' }, { k: 'supplier', l: 'Firma' }, { k: 'amount', l: 'Tutar', t: 'money' },
@@ -238,7 +286,7 @@ function taskRow(t, full = true) {
   const d = t.status === 'bitti', late = !d && t.due && t.due < isoDay();
   const meta = [catTag(t), d ? `<span>${full ? ft(t.done_at) : fd(t.done_at)}</span>` : '', t.due && !d ? `<span class="${late ? 'tag r' : ''}">${late ? 'Gecikti, ' : 'Son tarih '}${fd(t.due)}</span>` : '',
     t.postponed && !d ? `<span class="tag a">${t.postponed} kez ertelendi</span>` : '', !d && t.priority !== 'normal' ? tag(PRI, t.priority) : '', t.status === 'devam' ? '<span class="tag b">Devam ediyor</span>' : ''].join('');
-  return `<div class="row one"><button class="ck" role="checkbox" aria-checked="${d}" data-act="toggle" data-id="${t.id}" aria-label="${esc(t.title)}">${ic('check')}</button>
+  return `<div class="row one" ${full ? `data-sw="tasks:${t.id}"` : ''}><button class="ck" role="checkbox" aria-checked="${d}" data-act="toggle" data-id="${t.id}" aria-label="${esc(t.title)}">${ic('check')}</button>
     <div class="t"><button class="ttl" data-act="task" data-id="${t.id}">${esc(t.title)}</button>${full && t.description ? `<div class="desc">${esc(t.description)}</div>` : ''}${meta ? `<div class="meta">${meta}</div>` : ''}${full && hasFile('tasks', t.id) ? fileBox('tasks', t.id, false) : ''}</div>${full ? `<div class="ra">${clip('tasks', t.id)}${eb('task', t.id)}</div>` : ''}</div>`;
 }
 // Uzun listeleri sayfalara böler
@@ -338,6 +386,121 @@ async function aiReport(A, q) {
   return { text: r.text, marks: [...new Set(r.marks)].map((n) => A.done[n - 1]?.id).filter(Boolean) };
 }
 
+const procRows = () => S.procedures.map((p) => [p, procState(p)]).filter(([p, s]) => (!F.ps || (F.ps === 'due' ? s.due : s.last && !s.due)) && (!F.pk || p.kind === F.pk) && (!F.pc || p.category_id === F.pc) && hit(F.pq, p.name, p.code, p.kind, p.scope, p.description)).sort((a, b) => a[0].name.localeCompare(b[0].name, 'tr'));
+
+// ---------- Prosedür yazma ----------
+const secs = (d) => { try { const l = JSON.parse(d.sections || '[]'); return Array.isArray(l) ? l.map((x) => ({ h: String(x.h || ''), t: String(x.t || '') })) : []; } catch { return []; } };
+let D = null; // açık taslak: { id, l: bölümler, dirty, timer, busy }
+const openDraft = (id) => { if (D?.id !== id) D = { id, l: secs(find('drafts', id)) }; return D; };
+async function flushDraft() {
+  if (!D?.dirty) return;
+  const d = D, sections = JSON.stringify(d.l);
+  clearTimeout(d.timer); d.dirty = false;
+  try {
+    await api('t/drafts/' + d.id, 'PUT', { sections });
+    const row = S && find('drafts', d.id); if (row) row.sections = sections;
+    const e = $('#saved'); if (e && !d.dirty) e.textContent = 'Kaydedildi';
+  } catch (e) { d.dirty = true; const x = $('#saved'); if (x) x.textContent = 'Kaydedilemedi, yeniden denenecek'; clearTimeout(d.timer); d.timer = setTimeout(flushDraft, 5000); }
+}
+function touchDraft() { D.dirty = true; clearTimeout(D.timer); D.timer = setTimeout(flushDraft, 900); const e = $('#saved'); if (e) e.textContent = 'Kaydediliyor'; gaps(); }
+const gapList = (l) => l.flatMap((x) => x.t.match(/\[[^\]\n]{2,80}\]/g) || []);
+function gaps() {
+  const e = $('#gaps'); if (!e) return;
+  const g = [...new Set(gapList(D.l))], b = D.l.filter((x) => !x.t.trim()).length;
+  e.hidden = !g.length && !b;
+  e.textContent = [b ? `${b} bölüm boş.` : '', g.length ? `Doldurmanız gereken yerler: ${g.join(', ')}` : ''].filter(Boolean).join(' ');
+}
+function draftPage(id) {
+  const d = find('drafts', id);
+  if (!d) return empty('Taslak bulunamadı', 'Silinmiş olabilir.', '<a class="btn" href="#/prosedurler">Prosedürlere dön</a>');
+  const { l, busy: bz } = openDraft(id), p = d.procedure_id && find('procedures', d.procedure_id);
+  return `<a class="back" href="#/prosedurler">${ic('left')}Prosedürler</a>` + head(esc(d.name), '', `<button class="btn" data-act="draft" data-id="${id}">${ic('edit')}Bilgiler</button>${S.ai ? `<button class="btn p" data-act="${bz ? 'dstop' : 'dwrite'}" data-id="${id}">${ic(bz ? 'stop' : 'spark')}${bz ? 'Durdur' : 'Boşları yaz'}</button>` : ''}`)
+    + `<div class="bar"><div class="seg">${pick(DST).map(([k, x]) => `<button data-act="dstat" data-v="${k}" aria-pressed="${d.status === k}">${x}</button>`).join('')}</div><span class="mute small" id="saved" role="status"></span></div>
+    ${p ? `<p class="small mute" style="margin-bottom:12px">Dosyalandı: ${esc([p.code, p.name].filter(Boolean).join(', '))}</p>` : ''}<div class="hint" id="gaps" hidden></div>
+    ${l.map((x, i) => `<section class="card sec" data-i="${i}"><div class="sech"><b>${i + 1}.</b><input data-dh="${i}" value="${esc(x.h)}" aria-label="${i + 1}. bölüm başlığı"><button class="ib s" data-act="dmv" data-i="${i}" aria-label="Yukarı taşı" ${i ? '' : 'disabled'}>${ic('up')}</button><button class="ib s" data-act="ddel" data-i="${i}" aria-label="Bölümü sil">${ic('trash')}</button></div>
+      <textarea class="big" data-dt="${i}" aria-label="${esc(x.h)} metni" placeholder="${bz ? 'Yazılıyor' : 'Metni yazın veya yapay zekâya yazdırın'}">${esc(x.t)}</textarea>${S.ai ? `<button class="btn sm" data-act="done1" data-i="${i}" ${bz ? 'disabled' : ''}>${ic('spark')}${x.t.trim() ? 'Yeniden yaz' : 'Bu bölümü yaz'}</button>` : ''}</section>`).join('')}
+    <form class="inl" data-addsec="1" style="margin-top:14px"><input name="v" placeholder="Yeni başlık" aria-label="Yeni başlık" autocomplete="off" required><button class="btn">${ic('plus')}Ekle</button></form>
+    <div class="acts fin"><button class="btn" data-act="dword">Word indir</button><button class="btn" data-act="dpdf">PDF indir</button><button class="btn p" data-act="dfile">${ic('folder')}Dosyala</button></div>`;
+}
+async function writeSection(i, id) {
+  const d = find('drafts', id), l = D.l, x = l[i];
+  const others = l.filter((o, k) => k !== i && o.t.trim()).map((o) => `${o.h}: ${o.t.replace(/\s+/g, ' ').slice(0, 700)}`).join('\n');
+  const { text } = await api('ai/section', 'POST', { name: d.name, kind: d.kind, notes: d.notes, heading: x.h, headings: l.map((o) => o.h), others });
+  if (D?.id !== id || !l.includes(x)) return;
+  x.t = text;
+  const k = l.indexOf(x), e = $(`[data-dt="${k}"]`);
+  if (e) { e.value = text; growBig(e); }
+  touchDraft();
+}
+async function writeDraft(id, only) {
+  if (D?.busy || !find('drafts', id)) return;
+  const me = openDraft(id); me.busy = true; render();
+  try {
+    const todo = only != null ? [me.l[only]] : me.l.filter((x) => !x.t.trim());
+    if (!todo.length) { toast('Boş bölüm yok. Tek bölümü "Yeniden yaz" ile yenileyebilirsiniz.'); return; }
+    for (const [n, x] of todo.entries()) {
+      if (!me.busy || D !== me) return;
+      const i = me.l.indexOf(x);
+      if (i < 0 || (only == null && x.t.trim())) continue;
+      const e = $('#saved'); if (e) e.textContent = `${x.h} yazılıyor (${n + 1}/${todo.length})`;
+      $(`.sec[data-i="${i}"]`)?.classList.add('wr');
+      try { await writeSection(i, id); } finally { document.querySelectorAll('.wr').forEach((w) => w.classList.remove('wr')); }
+    }
+    toast('Yazıldı, kontrol edin');
+  } catch (e) { toast(e.message, true); } finally { me.busy = false; await flushDraft(); if (D === me && S) render(); }
+}
+const growBig = (t) => { t.style.height = 'auto'; t.style.height = Math.max(96, t.scrollHeight + 2) + 'px'; };
+const fileName = (s) => s.replace(/[^\p{L}\p{N} ._-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 90) || 'dokuman';
+const draftDoc = (d, info = []) => ({ name: d.name, info: [...info, ['Türü', d.kind || 'Prosedür']], sections: D.l });
+function fileDraft() {
+  const d = find('drafts', D.id), old = d.procedure_id && find('procedures', d.procedure_id), g = gapList(D.l).length, b = D.l.filter((x) => !x.t.trim()).length;
+  form({
+    title: 'Dokümanı dosyala', btn: 'Dosyala', ok: 'Dosyalandı', row: old || {},
+    hint: `<div class="hint">${g || b ? `${[b ? `${b} bölüm boş` : '', g ? `${g} yer doldurulmamış` : ''].filter(Boolean).join(', ')}. Yine de dosyalayabilirsiniz.` : 'Doküman, Word dosyasıyla birlikte Dokümanlar listesine eklenir.'}</div>`,
+    fields: [{ k: 'code', l: 'Doküman kodu' }, { k: 'rev', l: 'Revizyon no', def: '00' }, { k: 'published', l: 'Yayımlanma tarihi', t: 'date', def: isoDay() }, { k: 'revised', l: 'Revizyon tarihi', t: 'date' }],
+    save: async (v) => {
+      await flushDraft();
+      const r = await api('t/procedures' + (old ? '/' + old.id : ''), old ? 'PUT' : 'POST', { name: d.name, kind: d.kind, ...v });
+      const info = [['Doküman kodu', v.code], ['Revizyon no', v.rev], ['Yayımlanma tarihi', v.published && fd(v.published)], ['Revizyon tarihi', v.revised && fd(v.revised)]].filter((x) => x[1]);
+      const f = window.Docs.docx(draftDoc(d, info));
+      await api('t/drafts/' + d.id, 'PUT', { procedure_id: r.id, status: 'dosya' });
+      await api(`files?owner=procedures&id=${r.id}`, 'POST', f, { 'content-type': f.type, 'x-file-name': encodeURIComponent(`${fileName([v.code, d.name, v.rev && `Rev ${v.rev}`].filter(Boolean).join(' '))}.docx`) });
+      await refresh();
+    },
+  });
+}
+// Doküman sisteminden kopyalanan listeyi topluca ekler
+function importList() {
+  form({
+    title: 'Listeden ekle', btn: 'Listeyi oku', ok: '',
+    hint: `<div class="hint"><p>Doküman yönetim sistemindeki tabloyu kopyalayıp yapıştırın veya liste dosyasını seçin. Kodu kayıtlı olanlar yeniden eklenmez.</p><label class="btn sm upb">${ic('clip')}Dosya seç<input type="file" data-listfile="1" accept=".txt,.tsv,.csv,text/plain" aria-label="Liste dosyası seç"></label></div>`,
+    fields: [{ k: 'text', l: 'Liste', t: 'area', req: 1, w: 1 }],
+    save: async (v) => {
+      const rows = window.Docs.parse(v.text);
+      if (!rows.length) throw new Error('Listede doküman bulunamadı. Tabloyu doküman kodu sütunuyla birlikte kopyalayın.');
+      const have = new Set(S.procedures.map((p) => p.code)), nw = rows.filter((x) => !have.has(x.code)).length;
+      setTimeout(() => confirmBox(`${rows.length} doküman bulundu`, `${nw} yeni doküman eklenecek${rows.length - nw ? `, kayıtlı ${rows.length - nw} dokümanın revizyon bilgisi güncellenecek` : ''}.`, async () => {
+        const r = await api('import', 'POST', { rows }); await refresh(); toast(`${r.added} doküman eklendi`);
+      }, 'Ekle'), 0);
+    },
+  });
+}
+// Dosya adında kod varsa ilgili dokümana ekler, yoksa yeni doküman açar
+async function bulkFiles(fs) {
+  const big = fs.find((f) => f.size > 20 * 1024 * 1024);
+  if (big) throw new Error(`${big.name} 20 MB sınırını aşıyor.`);
+  let a = 0, n = 0;
+  try {
+    for (const [i, f] of fs.entries()) {
+      toast(`Dosya yükleniyor ${i + 1}/${fs.length}`);
+      let id = window.Docs.match(f.name, S.procedures)?.id;
+      if (id) a++; else { id = (await api('t/procedures', 'POST', { name: f.name.replace(/\.[^.]+$/, '').replace(/_+/g, ' ').trim() || f.name, kind: 'Prosedür' })).id; n++; }
+      await api(`files?owner=procedures&id=${id}`, 'POST', f, { 'content-type': f.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name) });
+    }
+  } finally { await refresh(); }
+  toast([a ? `${a} dosya kayıtlı dokümana eklendi` : '', n ? `${n} yeni doküman açıldı` : ''].filter(Boolean).join(', '));
+}
+
 const PAGES = {
   rapor: () => {
     const A = actNow(), R = repOf(A), oz = A.type === 'ozel', an = F.ans;
@@ -415,16 +578,32 @@ const PAGES = {
       }).join('') || empty('Henüz liste yok', 'Haftalık veya aylık ilk listenizi oluşturun.', addBtn('list', 'Yeni liste')));
   },
   prosedurler: {
-    top: () => head('Prosedürler', 'Sorumluluğunuzdaki prosedürler ve kontrol durumları.', addBtn('proc', 'Yeni prosedür')) + `<div class="bar">${seg('ps', [['', 'Tümü'], ['due', 'Kontrol zamanı'], ['ok', 'Güncel']], F.ps || '')}${catSel('pc', 'procedures')}${search('pq')}</div>`,
+    top: () => {
+      const tabs = `<div class="tabs" role="tablist"><button role="tab" aria-selected="${!F.pt}" data-act="filter" data-k="pt" data-v="">Dokümanlar <span>${S.procedures.length}</span></button><button role="tab" aria-selected="${F.pt === 'd'}" data-act="filter" data-k="pt" data-v="d">Oluşturulacaklar <span>${S.drafts.filter((d) => d.status !== 'dosya').length}</span></button></div>`;
+      if (F.pt === 'd') return head('Oluşturulacak Prosedürler', 'Yazdığınız dokümanlar burada durur, hazır olunca dosyalanır.', addBtn('draft', 'Yeni yaz')) + tabs;
+      const kinds = [...new Set(S.procedures.map((p) => p.kind).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'tr'));
+      return head('Prosedürler', 'Sorumluluğunuzdaki dokümanlar ve kontrol durumları.', addBtn('proc', 'Yeni')) + tabs
+        + `<div class="acts more"><button class="btn sm" data-act="implist">${ic('list')}Listeden ekle</button><label class="btn sm upb">${ic('clip')}Dosya yükle<input type="file" multiple data-bulk="1" aria-label="Doküman dosyaları yükle" accept="${ACC}"></label>${S.procedures.length ? `<button class="btn sm" data-act="selmode" aria-pressed="${!!F.sel}">${ic('check')}${F.sel ? 'Seçimi bitir' : 'Seç'}</button>` : ''}</div>
+        <div class="bar">${seg('ps', [['', 'Tümü'], ['due', 'Kontrol zamanı'], ['ok', 'Güncel']], F.ps || '')}${kinds.length > 1 ? `<select data-f="pk" aria-label="Tür"><option value="">Tüm türler</option>${kinds.map((k) => `<option ${F.pk === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>` : ''}${catSel('pc', 'procedures')}${search('pq')}</div>`;
+    },
     list: () => {
-      const r = S.procedures.map((p) => [p, procState(p)]).filter(([p, s]) => (!F.ps || (F.ps === 'due' ? s.due : s.last && !s.due)) && (!F.pc || p.category_id === F.pc) && hit(F.pq, p.name, p.code, p.description)).sort((a, b) => a[0].name.localeCompare(b[0].name, 'tr'));
-      if (!r.length) return S.procedures.length ? empty('Sonuç yok', 'Bu filtreye uyan prosedür bulunmuyor.') : empty('Henüz prosedür yok', 'Sorumlu olduğunuz prosedürleri ekleyin, kontrol zamanını panel takip etsin.');
-      return paged('pr', r, (r) => `<div class="card tcard"><table class="tp"><thead><tr><th>Prosedür</th><th>Son kontrol</th><th>Sonraki</th><th>Durum</th><th></th></tr></thead><tbody>${r.map(([p, s]) => {
-        const safe = /^https?:\/\//i.test(p.link || '');
-        return `<tr><td><b style="font-weight:500">${esc(p.name)}</b><div class="meta">${p.code ? `<span>${esc(p.code)}</span>` : ''}${catTag(p)}${safe ? `<a href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Bağlantıyı aç</a>` : ''}</div>${p.description ? `<div class="desc">${esc(p.description)}</div>` : ''}${fileBox('procedures', p.id)}</td>
-          <td data-l="Son kontrol">${s.last ? `<span>${fd(s.last.created_at)}, ${ft(s.last.created_at)}${s.last.note ? `<br><span class="mute small">${esc(s.last.note)}</span>` : ''}</span>` : '<span class="mute">Yok</span>'}</td><td data-l="Sonraki">${s.next ? fd(s.next.toISOString()) : '<span class="mute">Yok</span>'}</td><td data-l="Durum">${procTag(s)}</td>
-          <td class="act"><button class="btn sm" data-act="pcheck" data-id="${p.id}">Kontrol ettim</button> ${eb('phist', p.id, 'Kontrol geçmişi', 'todo')}${eb('proc', p.id)}</td></tr>`;
-      }).join('')}</tbody></table></div>`);
+      if (F.pt === 'd') {
+        const r = [...S.drafts].sort((a, b) => (a.status === 'dosya') - (b.status === 'dosya') || by('created_at', -1)(a, b));
+        if (!r.length) return empty('Henüz taslak yok', 'Adını ve ana başlıklarını yazın, yapay zekâ ilk metni hazırlasın.', addBtn('draft', 'Yeni yaz'));
+        return `<div class="card">${r.map((d) => { const l = secs(d), n = l.filter((x) => x.t.trim()).length; return `<div class="row one" data-sw="drafts:${d.id}"><div class="t"><a class="ttl" href="#/prosedurler/${d.id}">${esc(d.name)}</a><div class="meta">${tag(DST, d.status)}<span>${esc(d.kind)}</span><span>${n}/${l.length} bölüm yazıldı</span><span>${fd(d.created_at)}</span></div></div></div>`; }).join('')}</div>`;
+      }
+      const r = procRows();
+      if (!r.length) return S.procedures.length ? empty('Sonuç yok', 'Bu filtreye uyan doküman bulunmuyor.') : empty('Henüz doküman yok', 'Doküman yönetim sisteminden kopyaladığınız listeyi "Listeden ekle" ile tek seferde aktarın.');
+      const n = F.sel?.size;
+      return (F.sel ? `<div class="selbar"><b>${n} seçildi</b><button class="btn sm" data-act="selall">${n && n === r.length ? 'Hiçbirini seçme' : `Tümünü seç (${r.length})`}</button><button class="btn sm d" data-act="seldel" ${n ? '' : 'disabled'}>Sil</button></div>` : '')
+        + paged('pr', r, (x) => `<div class="card">${x.map(([p, s]) => {
+          const link = /^https?:\/\//i.test(p.link || ''), hist = S.procedure_checks.some((c) => c.procedure_id === p.id);
+          return `<div class="row one" ${F.sel ? '' : `data-sw="procedures:${p.id}"`}>${F.sel ? `<button class="ck" role="checkbox" aria-checked="${F.sel.has(p.id)}" data-act="selone" data-id="${p.id}" aria-label="${esc(p.name)}">${ic('check')}</button>` : ''}
+          <div class="t"><button class="ttl" data-act="${F.sel ? 'selone' : 'proc'}" data-id="${p.id}">${esc(p.name)}</button>${p.description ? `<div class="desc">${esc(p.description)}</div>` : ''}
+          <div class="meta">${p.code ? `<b>${esc(p.code)}</b>` : ''}${p.kind ? `<span class="tag">${esc(p.kind)}</span>` : catTag(p)}${p.rev || p.published ? `<span>${p.rev ? `Rev. ${esc(p.rev)}` : ''}${p.revised || p.published ? `${p.rev ? ', ' : ''}${fd(p.revised || p.published)}` : ''}</span>` : ''}${link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Bağlantıyı aç</a>` : ''}</div>
+          ${p.period_months || s.last ? `<div class="meta">${procTag(s)}<span>${s.last ? `Son kontrol ${fd(s.last.created_at)}` : 'Hiç kontrol edilmedi'}${s.next ? `, sonraki ${fd(s.next.toISOString())}` : ''}</span></div>` : ''}${hasFile('procedures', p.id) ? fileBox('procedures', p.id, false) : ''}</div>
+          ${F.sel ? '' : `<div class="ra">${hist ? `<button class="ib s" data-act="phist" data-id="${p.id}" aria-label="Kontrol geçmişi" title="Kontrol geçmişi">${ic('todo')}</button>` : ''}<button class="ib s" data-act="pcheck" data-id="${p.id}" aria-label="Kontrol ettim" title="Kontrol ettim">${ic('done')}</button>${clip('procedures', p.id)}</div>`}</div>`;
+        }).join('')}</div>`);
     },
   },
   siparisler: {
@@ -432,7 +611,7 @@ const PAGES = {
     list: () => {
       const r = S.orders.filter((o) => (!F.os || o.status === F.os) && (!F.oc || o.category_id === F.oc) && hit(F.oq, o.product, o.supplier, o.reason, o.note)).sort((a, b) => by('order_date', -1)(a, b) || by('created_at', -1)(a, b));
       if (!r.length) return S.orders.length ? empty('Sonuç yok', 'Bu filtreye uyan sipariş bulunmuyor.') : empty('Henüz sipariş yok', 'İlk siparişinizi ekleyin veya bir teklifi siparişe dönüştürün.');
-      return paged('o', r, (r) => `<div class="card tcard"><table class="to"><thead><tr><th>Ürün</th><th>Firma</th><th>Miktar</th><th class="num">Tutar</th><th>Tarih</th><th>Durum</th><th></th></tr></thead><tbody>${r.map((o) => `<tr><td><b style="font-weight:500">${esc(o.product)}</b>${o.reason ? `<div class="desc">Gerekçe: ${esc(o.reason)}</div>` : ''}${o.note ? `<div class="desc">Not: ${esc(o.note)}</div>` : ''}<div class="meta">${catTag(o)}${o.folder_id ? `<a href="#/teklifler/${o.folder_id}">Teklifleri gör</a>` : ''}</div>${fileBox('orders', o.id)}</td>
+      return paged('o', r, (r) => `<div class="card tcard"><table class="to"><thead><tr><th>Ürün</th><th>Firma</th><th>Miktar</th><th class="num">Tutar</th><th>Tarih</th><th>Durum</th><th></th></tr></thead><tbody>${r.map((o) => `<tr data-sw="orders:${o.id}"><td><b style="font-weight:500">${esc(o.product)}</b>${o.reason ? `<div class="desc">Gerekçe: ${esc(o.reason)}</div>` : ''}${o.note ? `<div class="desc">Not: ${esc(o.note)}</div>` : ''}<div class="meta">${catTag(o)}${o.folder_id ? `<a href="#/teklifler/${o.folder_id}">Teklifleri gör</a>` : ''}</div>${fileBox('orders', o.id)}</td>
         <td ${o.supplier ? 'data-l="Firma"' : ''}>${esc(o.supplier)}</td><td ${o.quantity ? 'data-l="Miktar"' : ''}>${esc(o.quantity)}</td><td class="num" ${o.amount != null ? 'data-l="Tutar"' : ''}>${money(o.amount, o.currency)}</td><td ${o.order_date ? 'data-l="Tarih"' : ''}>${fd(o.order_date)}</td><td data-l="Durum">${tag(OST, o.status)}</td><td class="act">${eb('order', o.id)}</td></tr>`).join('')}</tbody></table></div>`);
     },
   },
@@ -459,10 +638,10 @@ const PAGES = {
     } else if (tab === 'kategoriler') {
       b = `<div class="grid2">${[['tasks', 'İşler'], ['procedures', 'Prosedürler'], ['orders', 'Satın alma'], ['folders', 'Teklifler']].map(([t, l]) => `<section class="card"><div class="ch"><h2>${l}</h2></div>${cats(t).map((c) => `<div class="set-i"><span>${esc(c.name)}</span>${eb('cat', c.id)}</div>`).join('') || '<p class="mute small none">Kategori yok.</p>'}${quick('categories', `data-type="${t}"`, 'Yeni kategori')}</section>`).join('')}</div>`;
     } else if (tab === 'ai') {
-      const n = AIT.reduce((a, t) => a + S[t].filter((r) => !r.category_id).length, 0);
+      const n = AIT.reduce((a, t) => a + S[t].filter(noCat).length, 0);
       b = `<section class="card"><div class="row" style="align-items:center"><div class="t"><b>Yapay zekâ</b><div class="meta">Yazım hatalarını düzeltir, kategori seçer, sesinizi yazıya çevirir ve faaliyet özetini yazar.</div></div><button class="btn sm" data-act="aitog" role="switch" aria-checked="${S.ai}">${S.ai ? 'Açık' : 'Kapalı'}</button></div>
         <div class="row" style="align-items:center"><div class="t"><b>Kategorisiz kayıtlar</b><div class="meta">${n ? `${n} kayıt bekliyor.` : 'Bekleyen kayıt yok.'}</div></div>${n && S.ai ? `<button class="btn sm" data-act="aiall" ${F.busy ? 'disabled' : ''}>${F.busy ? 'Çalışıyor' : 'Sınıflandır'}</button>` : ''}</div>
-        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Eklediğiniz dosyalar, teklif tutarları ve şifreniz gönderilmez.</div></div></div>
+        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Prosedür yazdırırken dokümanın adı, başlıkları, notlarınız ve yazılmış bölümleri de gider. Eklediğiniz dosyalar, teklif tutarları ve şifreniz gönderilmez.</div></div></div>
         <div class="row"><div class="t"><b>Nasıl öğrenir</b><div class="desc">Yanlış seçilen kategoriyi düzelttiğinizde sonraki seçimlerde örnek alınır.</div></div></div></section>`;
     } else {
       b = `<section class="card">${[['Ad', S.name ? esc(S.name) : 'Belirtilmedi', '<button class="btn sm" data-act="name">Değiştir</button>'],
@@ -485,7 +664,7 @@ function folderPage(id) {
       ${kv.length ? `<dl class="kv">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : ''}${od.length ? `<p class="small mute" style="margin-top:12px">Bu klasörden sipariş oluşturuldu: ${od.map((o) => esc(o.product)).join(', ')}. <a href="#/siparisler">Siparişlere git</a></p>` : ''}${fileBox('folders', id)}</section>
     ${os.length ? `<div class="card tcard"><table class="tf"><thead><tr><th>Firma</th><th class="num">Tutar</th><th>Tarih</th><th>Geçerlilik</th><th></th></tr></thead><tbody>${os.map((o) => {
       const old = o.valid_until && o.valid_until < isoDay();
-      return `<tr><td><b style="font-weight:500">${esc(o.company)}</b> ${o.selected ? '<span class="tag g">Seçilen teklif</span>' : ''}${o.note ? `<div class="desc">${esc(o.note)}</div>` : ''}${fileBox('offers', o.id)}</td>
+      return `<tr data-sw="offers:${o.id}"><td><b style="font-weight:500">${esc(o.company)}</b> ${o.selected ? '<span class="tag g">Seçilen teklif</span>' : ''}${o.note ? `<div class="desc">${esc(o.note)}</div>` : ''}${fileBox('offers', o.id)}</td>
       <td class="num" ${o.amount != null ? 'data-l="Tutar"' : ''}>${o.amount != null ? `<span>${money(o.amount, o.currency)}${VAT[o.vat] ? `<br><span class="mute small">${VAT[o.vat]}</span>` : ''}</span>` : ''}</td><td ${o.offer_date ? 'data-l="Tarih"' : ''}>${fd(o.offer_date)}</td><td ${o.valid_until ? 'data-l="Geçerlilik"' : ''}>${o.valid_until ? `<span class="${old ? 'tag r' : ''}">${fd(o.valid_until)}${old ? ', süresi doldu' : ''}</span>` : ''}</td>
       <td class="act"><button class="btn sm" data-act="${o.selected ? 'toorder' : 'select'}" data-id="${o.id}">${o.selected ? 'Siparişe dönüştür' : 'Seç'}</button> ${o.selected ? eb('select', o.id, 'Seçimi kaldır', 'x') : ''}${eb('offer', o.id)}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<div style="margin-top:14px">${empty('Bu klasörde teklif yok', 'Firma adı, tutar ve teklif dosyasını ekleyin.')}</div>`}`;
@@ -521,7 +700,7 @@ function render() {
   const sideY = $('#side')?.scrollTop || 0;
   $('#root').innerHTML = shell();
   $('#side').scrollTop = sideY;
-  const pg = page === 'teklifler' && a ? folderPage(a) : typeof PAGES[page] === 'function' ? PAGES[page](a) : PAGES[page].top() + `<div id="list">${PAGES[page].list()}</div>`;
+  const pg = page === 'teklifler' && a ? folderPage(a) : page === 'prosedurler' && a ? draftPage(a) : typeof PAGES[page] === 'function' ? PAGES[page](a) : PAGES[page].top() + `<div id="list">${PAGES[page].list()}</div>`;
   $('#page').innerHTML = pg;
   if (keep && $('form.quick')) {
     const f = $('form.quick');
@@ -531,6 +710,8 @@ function render() {
   }
   if (foc && $(foc)) { const x = $(foc); if (rep != null) x.value = rep; x.focus({ preventScroll: true }); if (sel) try { x.setSelectionRange(...sel); } catch { /* bazı alanlar desteklemez */ } }
   document.querySelectorAll('#page .seg').forEach((g) => { const b = $('[aria-pressed=true]', g); if (b) g.scrollLeft = b.offsetLeft - (g.clientWidth - b.offsetWidth) / 2; });
+  document.querySelectorAll('textarea.big').forEach(growBig);
+  if (page === 'prosedurler' && a) { if (D) gaps(); } else if (D && !D.dirty && !D.busy) D = null;
   if (rec) drawMic();
   scrollTo(0, route === lastRoute ? y : 0);
   lastRoute = route;
@@ -599,19 +780,43 @@ async function toParts(blob) {
   if (f.length - a > R / 2 || !out.length) out.push(f.subarray(a));
   return out;
 }
-// Sesten ayrıştırılan işleri kaydetmeden önce gösterir
-function reviewItems(items, text) {
-  const td = isoDay(), rows = items.map((x) => ({ ...x, date: x.kind === 'yapildi' && (!x.date || x.date > td) ? td : x.date }));
-  const one = (x, n) => `<div class="rv" role="group" aria-label="${n + 1}. iş"><div class="rvh"><b>${n + 1}. iş</b><button type="button" class="ib s rvx" aria-label="Bu işi çıkar">${ic('trash')}</button></div><textarea name="t" rows="2" aria-label="İş" required>${esc(x.text)}</textarea>
-    <div class="rvb"><select name="k" aria-label="Tür"><option value="yapildi" ${x.kind === 'yapildi' ? 'selected' : ''}>Yaptım</option><option value="yapilacak" ${x.kind === 'yapilacak' ? 'selected' : ''}>Yapılacak</option></select><input type="date" name="d" value="${x.date}" aria-label="${x.kind === 'yapildi' ? 'Yapıldığı gün' : 'Son tarih'}"></div></div>`;
+// Ayrıştırılan işleri kaydetmeden önce gösterir; bölünebilir, birleştirilebilir.
+// orig verilirse ilk iş o kaydın yerine geçer, diğerleri yeni kayıt olur.
+const sentences = (t) => (t.match(/[^.!?;\n]+(?:[.!?;]+(?=\s|$)|[.!?;](?=\S)[^.!?;\n]*)*[.!?;]*/g) || [t]).map((x) => x.trim()).filter(Boolean)
+  .reduce((l, x) => { if (l.length && /(^|\s)\d+\.$/.test(l.at(-1))) l.push(`${l.pop()} ${x}`); else l.push(x); return l; }, []);
+function reviewItems(items, text, { warn = '', orig = null } = {}) {
+  const td = isoDay(), base = orig?.done_at ? new Date(orig.done_at) : null, day0 = base ? isoDay(base) : td;
+  let first = true;
+  const row = (x) => {
+    const date = x.kind === 'yapildi' && (!x.date || x.date > td) ? day0 : x.date;
+    const f = document.createElement('div');
+    f.className = 'rv'; f.setAttribute('role', 'group');
+    f.innerHTML = `<div class="rvh"><b></b><span><button type="button" class="lnk" data-m>Üsttekiyle birleştir</button><button type="button" class="lnk" data-b>Böl</button><button type="button" class="ib s rvx" aria-label="Bu işi çıkar" title="Bu işi çıkar">${ic('trash')}</button></span></div><textarea name="t" rows="2" aria-label="İş" required>${esc(x.text)}</textarea>
+      <div class="rvb"><select name="k" aria-label="Tür"><option value="yapildi" ${x.kind === 'yapildi' ? 'selected' : ''}>Yaptım</option><option value="yapilacak" ${x.kind === 'yapilacak' ? 'selected' : ''}>Yapılacak</option></select><input type="date" name="d" value="${date}" aria-label="Tarih"></div>`;
+    return f;
+  };
   dlg.innerHTML = `<form><div class="dh"><h2></h2><button type="button" class="ib s" data-close aria-label="Kapat">${ic('x')}</button></div>
-    <div class="db"><div class="err" role="alert"></div>${rows.map(one).join('')}<details class="said"><summary>Söylediğiniz metin</summary><p>${esc(text)}</p></details></div>
+    <div class="db"><div class="err" role="alert">${esc(warn)}</div><div class="rvs"></div><details class="said"><summary>${orig ? 'Ayırmadan önceki metin' : 'Söylediğiniz metin'}</summary><p>${esc(text)}</p></details></div>
     <div class="df"><button type="button" class="btn" data-close>Vazgeç</button><button class="btn p"></button></div></form>`;
-  const el = $('form', dlg), all = () => [...el.querySelectorAll('.rv')], sub = $('.btn.p', el);
-  const count = () => { const n = all().length; $('h2', el).textContent = n > 1 ? `${n} iş ayrıldı` : 'Kaydı kontrol edin'; sub.textContent = n > 1 ? `${n} işi ekle` : 'Ekle'; all().forEach((f, i) => { $('.rvh b', f).textContent = n > 1 ? `${i + 1}. iş` : 'İş'; }); };
+  const el = $('form', dlg), box = $('.rvs', el), all = () => [...box.children], sub = $('.btn.p', el), ta = (f) => $('[name=t]', f);
+  const count = () => {
+    const n = all().length;
+    $('h2', el).textContent = n > 1 ? `${n} iş ayrıldı` : 'Kaydı kontrol edin';
+    sub.textContent = orig ? 'Kaydet' : n > 1 ? `${n} işi ekle` : 'Ekle';
+    all().forEach((f, i) => { $('.rvh b', f).textContent = n > 1 ? `${i + 1}. iş` : 'İş'; $('[data-m]', f).hidden = !i; $('[data-b]', f).hidden = sentences(ta(f).value).length < 2; grow(ta(f)); });
+  };
+  items.forEach((x) => box.append(row(x)));
   el.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => dlg.close(); });
-  el.querySelectorAll('.rvx').forEach((b) => { b.onclick = () => { b.closest('.rv').remove(); if (all().length) count(); else dlg.close(); }; });
-  el.querySelectorAll('textarea').forEach((t) => { t.oninput = () => grow(t); });
+  box.oninput = count;
+  box.onclick = (e) => {
+    const b = e.target.closest('button'), f = b?.closest('.rv');
+    if (!f) return;
+    const v = () => ({ kind: $('[name=k]', f).value, date: $('[name=d]', f).value });
+    if (b.matches('[data-b]')) { f.replaceWith(...sentences(ta(f).value).map((t) => row({ text: t, ...v() }))); } else if (b.matches('[data-m]')) {
+      const up = ta(f.previousElementSibling); up.value = `${up.value.trim()} ${ta(f).value.trim()}`; f.remove();
+    } else if (b.matches('.rvx')) f.remove();
+    if (all().length) count(); else dlg.close();
+  };
   el.onsubmit = async (e) => {
     e.preventDefault();
     if (sub.disabled) return;
@@ -619,22 +824,35 @@ function reviewItems(items, text) {
     const ids = []; let n = 0;
     try {
       for (const f of all()) {
-        const title = $('[name=t]', f).value.trim(), k = $('[name=k]', f).value, d = $('[name=d]', f).value;
+        const title = ta(f).value.replace(/\s+/g, ' ').trim(), k = $('[name=k]', f).value, d = $('[name=d]', f).value;
         if (!title) throw new Error('Boş bırakılan iş var. Yazın veya çıkarın.');
         if (k === 'yapildi' && d > td) throw new Error('Yapılan işin tarihi gelecekte olamaz.');
-        const at = new Date();
-        if (d && d !== td) { const x = asDate(d); at.setFullYear(x.getFullYear(), x.getMonth(), x.getDate()); }
-        const r = await api('t/tasks', 'POST', { title, priority: 'normal', ...(k === 'yapildi' ? { status: 'bitti', done_at: at.toISOString() } : { status: 'yapilacak', due: d }) });
+        const at = base ? new Date(base) : new Date();
+        if (d) { const x = asDate(d); at.setFullYear(x.getFullYear(), x.getMonth(), x.getDate()); }
+        const data = { title, ...(k === 'yapildi' ? { status: 'bitti', done_at: at.toISOString() } : { status: 'yapilacak', done_at: null, due: d }) };
+        const r = orig && first ? await api('t/tasks/' + orig.id, 'PUT', { ...data, description: null, raw: null, category_id: null, ai: 0 }) : await api('t/tasks', 'POST', { priority: 'normal', ...data });
+        first = false;
         // Yarıda hata olursa eklenenler ikinci denemede tekrar eklenmesin
         ids.push(r.id); n++; f.remove();
       }
-      dlg.close(); toast(n > 1 ? `${n} iş eklendi` : 'Eklendi');
+      dlg.close(); toast(orig ? 'İşler ayrıldı' : n > 1 ? `${n} iş eklendi` : 'Eklendi');
     } catch (x) { count(); $('.err', el).textContent = x.message; $('.err', el).scrollIntoView({ block: 'nearest' }); sub.disabled = false; }
     if (ids.length) { await run(refresh); for (const id of ids) await aiCat('tasks', id); }
   };
-  count();
   if (!dlg.open) dlg.showModal();
-  el.querySelectorAll('textarea').forEach(grow);
+  count();
+}
+// Kayıtlı bir işi sonradan ayırır
+async function splitTask(id, btn) {
+  const t = find('tasks', id), text = [t.title, t.description].filter(Boolean).join('. ').replace(/\.\. /g, '. '), kind = t.status === 'bitti' ? 'yapildi' : 'yapilacak';
+  btn.disabled = true; btn.textContent = 'Ayrılıyor';
+  let items = [{ text, kind, date: t.due || '' }], warn = '';
+  if (S.ai) try { ({ items } = await api('ai/split', 'POST', { text, today: isoDay(), kind })); } catch (e) { warn = `İşler otomatik ayrılamadı. ${e.message}`; }
+  if (!btn.isConnected) return;
+  // Kaydın kendi günü korunur
+  if (kind === 'yapildi') items = items.map((x) => (x.kind === 'yapildi' ? { ...x, date: '' } : x));
+  else items = items.map((x) => ({ ...x, kind, date: x.date || t.due || '' }));
+  reviewItems(items, text, { warn, orig: t });
 }
 async function startRec() {
   let st;
@@ -665,10 +883,10 @@ async function startRec() {
       const put = () => { i.value = (i.value.trim() + ' ' + text).trim(); grow(i); toast('Kontrol edip gönderin'); };
       if (!i) return;
       if (!line) { put(); return; }
-      let items = null;
-      try { ({ items } = await api('ai/split', 'POST', { text, today: isoDay(), kind: line === 'bitti' ? 'yapildi' : 'yapilacak' })); } catch { /* ayrılamazsa söylenen metin kaybolmaz */ }
+      let items = [{ text, kind: line === 'bitti' ? 'yapildi' : 'yapilacak', date: '' }], warn = '';
+      try { ({ items } = await api('ai/split', 'POST', { text, today: isoDay(), kind: line === 'bitti' ? 'yapildi' : 'yapilacak' })); } catch (e) { warn = `İşler otomatik ayrılamadı. ${e.message}`; }
       if (me.drop) return;
-      if (items) reviewItems(items, text); else put();
+      reviewItems(items, text, { warn });
     } catch (e) { if (!me.drop) toast(e.message, true); } finally { if (rec === me) rec = null; drawMic(); }
   };
   rec = me; mr.start();
@@ -676,6 +894,22 @@ async function startRec() {
   drawMic();
 }
 const ACT = {
+  draft: (d) => FORMS.draft(d.id),
+  undo: () => { const t = trash; if (!t) return; clearTimeout(t.timer); trash = null; $('#toast').className = ''; run(refresh); },
+  swdel: (d) => { const [t, id] = d.v.split(':'); if (t === 'drafts' && D?.id === id) D = null; softDel(t, [id]); },
+  selmode: () => { F.sel = F.sel ? null : new Set(); render(); },
+  selone: (d) => { if (!F.sel.delete(d.id)) F.sel.add(d.id); render(); },
+  selall: () => { const r = procRows().map(([p]) => p.id); F.sel = F.sel.size === r.length ? new Set() : new Set(r); render(); },
+  seldel: () => { const ids = [...F.sel]; confirmBox(`${ids.length} doküman silinsin mi?`, 'Kontrol geçmişleri ve ekli dosyaları da silinir.', async () => { F.sel = null; await softDel('procedures', ids); }, 'Seçilenleri sil'); },
+  implist: importList,
+  dwrite: (d) => writeDraft(d.id), dstop: () => { D.busy = false; toast('Bu bölüm bitince duracak'); },
+  done1: (d) => { const i = Number(d.i), go = () => writeDraft(D.id, i); if (D.l[i].t.trim()) confirmBox('Bölüm yeniden yazılsın mı?', 'Şu anki metnin yerine yeni metin gelir.', go, 'Yeniden yaz'); else go(); },
+  dmv: (d) => { const i = Number(d.i); [D.l[i - 1], D.l[i]] = [D.l[i], D.l[i - 1]]; touchDraft(); render(); },
+  ddel: (d) => { const i = Number(d.i), go = () => { D.l.splice(i, 1); touchDraft(); render(); }; if (D.l[i].t.trim()) confirmBox('Bu bölüm silinsin mi?', 'Bölümün metni kalıcı olarak silinir.', async () => go(), 'Bölümü sil'); else go(); },
+  dstat: (d) => run(async () => { await flushDraft(); await api('t/drafts/' + D.id, 'PUT', { status: d.v }); await refresh(); }),
+  dword: () => { const d = find('drafts', D.id), a = document.createElement('a'); a.href = URL.createObjectURL(window.Docs.docx(draftDoc(d))); a.download = fileName(d.name) + '.docx'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 9000); },
+  dpdf: () => run(async () => { await needReport(); const d = find('drafts', D.id); await window.Report.draft({ ...draftDoc(d), file: fileName(d.name) + '.pdf' }); }),
+  dfile: () => fileDraft(),
   qmore: () => { const d = $('.quick .qd'); d.hidden = !d.hidden; $('.quick [data-act=qmore]').setAttribute('aria-expanded', !d.hidden); },
   rtype: (d) => { F.rt = d.v; F.rd = ''; render(); },
   roff: (d) => { F.rd = move1(F.rt || 'haftalik', F.rd, d.v); render(); },
@@ -697,7 +931,7 @@ const ACT = {
   aitog: () => run(async () => { await api('ai-setting', 'POST', { on: !S.ai }); await refresh(); }),
   aiall: async () => {
     await busy(async () => {
-      for (const t of AIT) for (const r of S[t].filter((x) => !x.category_id)) await api('ai/entry', 'POST', { table: t, id: r.id });
+      for (const t of AIT) for (const r of S[t].filter(noCat)) await api('ai/entry', 'POST', { table: t, id: r.id });
     }, 'Kayıtlar sınıflandırıldı');
     run(refresh);
   },
@@ -774,11 +1008,15 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('input', (e) => {
   if (e.target.matches('textarea.line')) grow(e.target);
+  if (D && e.target.dataset.dt) { D.l[e.target.dataset.dt].t = e.target.value; growBig(e.target); touchDraft(); }
+  if (D && e.target.dataset.dh) { D.l[e.target.dataset.dh].h = e.target.value; touchDraft(); }
   const k = e.target.dataset?.f;
   if (k) { F[k] = e.target.value; resetPages(); $('#list').innerHTML = PAGES[page].list(); }
 });
 document.addEventListener('change', (e) => {
   const el = e.target, d = el.dataset;
+  if (d.bulk && el.files.length) { const fs = [...el.files]; run(() => bulkFiles(fs)); }
+  if (d.listfile && el.files[0]) el.files[0].text().then((t) => { $('dialog [name=text]').value = t; });
   if (d.jump) {
     if (!el.value || el.value > isoDay()) { render(); return; }
     F[d.jump] = el.value; resetPages();
@@ -799,6 +1037,12 @@ document.addEventListener('change', (e) => {
   }, 'Dosya eklendi');
 });
 document.addEventListener('submit', (e) => {
+  if (e.target.dataset.addsec) {
+    e.preventDefault();
+    const h = e.target.elements.v.value.trim(); if (!h) return;
+    D.l.push({ h, t: '' }); touchDraft(); render(); $('[data-addsec] input').focus({ preventScroll: true });
+    return;
+  }
   if (e.target.dataset.ask) {
     e.preventDefault();
     const q = e.target.elements.title.value.trim();
@@ -844,12 +1088,51 @@ document.addEventListener('submit', (e) => {
     await refresh(); $(sel + ' input')?.focus();
   }, 'Eklendi');
 });
+addEventListener('pagehide', () => { flushTrash(true); flushDraft(); });
+// ---------- Sola kaydırınca silme (dokunmatik) ----------
+let sw = null, swOpen = null;
+const swSet = (el, x, anim) => { el.classList.toggle('swa', !!anim); el.style.setProperty('--sx', x + 'px'); };
+const swClose = (now) => { const el = swOpen; if (!el) return; swOpen = null; swSet(el, 0, !now); setTimeout(() => { if (swOpen !== el) { el.classList.remove('sw', 'swa'); $('.swdel', el)?.remove(); } }, now ? 0 : 200); };
+document.addEventListener('touchstart', (e) => {
+  const el = e.target.closest?.('[data-sw]');
+  if (swOpen && !swOpen.contains(e.target)) swClose();
+  if (!el || e.touches.length > 1 || e.target.closest('.swdel')) { sw = null; return; }
+  sw = { el, x: e.touches[0].clientX, y: e.touches[0].clientY, b: swOpen === el ? -84 : 0, on: false };
+}, { passive: true });
+document.addEventListener('touchmove', (e) => {
+  if (!sw) return;
+  const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+  if (!sw.on) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { sw = null; return; }
+    if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.4 || (dx > 0 && !sw.b)) return;
+    sw.on = true;
+    if (swOpen && swOpen !== sw.el) swClose(true);
+    if (!$('.swdel', sw.el)) {
+      const b = document.createElement(sw.el.tagName === 'TR' ? 'td' : 'div');
+      b.className = 'swdel'; b.innerHTML = `<button data-act="swdel" data-v="${sw.el.dataset.sw}">${ic('trash')}Sil</button>`;
+      sw.el.append(b); sw.el.classList.add('sw');
+    }
+  }
+  e.preventDefault();
+  sw.d = Math.max(-120, Math.min(0, sw.b + dx)); swSet(sw.el, sw.d);
+}, { passive: false });
+const swEnd = () => {
+  if (!sw?.on) { sw = null; return; }
+  const { el, d } = sw; sw = null;
+  if (d < -42) { swOpen = el; swSet(el, -84, true); } else { swOpen = el; swClose(); }
+  noClick = Date.now();
+};
+let noClick = 0;
+document.addEventListener('touchend', swEnd); document.addEventListener('touchcancel', swEnd);
+// Kaydırma biterken alttaki düğme çalışmasın
+document.addEventListener('click', (e) => { if (!e.target.closest('.swdel') && (Date.now() - noClick < 350 || swOpen?.contains(e.target))) { e.stopPropagation(); e.preventDefault(); swClose(); } }, true);
 addEventListener('hashchange', () => {
+  flushDraft(); swOpen = null;
   rec?.cancel(); if (dlg.open) dlg.close(); render(); });
 // Uygulama öne gelince diğer cihazdaki değişiklikleri al
 let hid = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hid = Date.now();
+  if (document.hidden) { hid = Date.now(); flushTrash(true); flushDraft(); }
   else if (S && !dlg.open && !rec && Date.now() - hid > 36e5 && !$('form.quick [name=title]')?.value) location.reload();
   else if (S && !dlg.open && Date.now() - hid > 30000) run(async () => { if (!['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) await refresh(); });
 });

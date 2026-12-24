@@ -1,0 +1,26 @@
+# Panelim: çalışma kuralları
+
+Kişisel iş takip paneli. Kullanıcı Türkçe konuşur, teknik ayrıntı istemez. Yanıtlar kısa ve Türkçe olsun.
+
+## Güncelleme akışı
+1. İsteneni yap, `test/calistir.sh` ve `test/calistir.sh prosedur` ile dene, telefon ekran görüntülerine bak.
+2. Kullanıcıya ne değiştiğini kısaca anlat, gerekiyorsa ekran görüntüsü göster ve "Yayınlayayım mı?" diye sor.
+3. Kullanıcı bu soruya "onayla" veya "evet" deyince değişikliği doğrudan `main` dalına gönder. PR açma.
+   Onay yalnızca o değişiklik içindir, sonraki değişiklikte yeniden sor.
+4. `main` dalına giden kodu Cloudflare Workers Builds yayınlar (`npx wrangler deploy`). Kullanıcıdan dosya çalıştırmasını isteme.
+
+## Yapı
+- `src/index.js`: API, giriş, veritabanı. `src/ai.js`: Workers AI (yazım, kategori, ses, ayırma, özet).
+- `public/app.js`: arayüz (çatı kütüphanesi yok). `public/period.js`: dönem hesapları. `public/report.js`: PDF raporları.
+- `public/docs.js`: doküman listesi okuma, dosya adından doküman bulma, Word üretimi.
+- `test/`: sahte yapay zekâyla telefon testi, yayına girmez.
+
+## Dikkat
+- Yayındaki veriyi bozma: tablo değişikliği yalnızca `MIGRATIONS` içine yeni sürüm ekleyerek yapılır ve `VERSION` artırılır. Var olan sürümler değiştirilmez, tablo veya sütun silinmez.
+- `wrangler.jsonc` içindeki Worker adı ile `DB`, `FILES`, `AI` bağ adları değişmez. Kimlikler bilerek yazılmamıştır, yayındaki Worker'dan devralınır.
+- `public/` değişince `public/sw.js` içindeki `CACHE` sürümünü artır.
+- Yapay zekâ sayı üretmez, raporlardaki sayılar kayıtlardan hesaplanır. Yazım düzeltmesi anlamı ve sayıları değiştirmez, orijinal metin saklanır.
+- Satırlar `data-sw="tablo:id"` ile sola kaydırılıp silinir, silme 6 saniye geri alınabilir.
+- Prosedür yazdırırken yapay zekâ bilmediğini uydurmaz, `[köşeli parantezle]` boşluk bırakır.
+- Depoya şifre, anahtar, kullanıcı kaydı veya kurum belgesi ekleme.
+- Tasarım: sade, yeşil tonlu, Poppins. 320-1400 px arasında taşma olmamalı, telefonda dokunma alanları en az 36 px.
