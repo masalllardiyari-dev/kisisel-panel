@@ -87,7 +87,18 @@ async function softDel(table, ids) {
   t.innerHTML = `<span>${ids.length > 1 ? `${ids.length} kayıt silindi` : 'Silindi'}</span><button data-act="undo">Geri al</button>`;
   t.className = 'on act'; clearTimeout(tt); tt = setTimeout(() => { t.className = ''; }, 5800);
 }
-const reload = async () => { await flushDraft(); S = await api('all'); hideTrash(); };
+// Yayın sırasında sunucu kısa süre eski yanıt verebilir: birkaç kez yeniden sorulur, olmazsa eksik listeler boş sayılır
+const NEED = ['categories', 'tasks', 'cl_lists', 'cl_items', 'cl_checks', 'procedures', 'procedure_checks', 'evidence', 'drafts', 'orders', 'folders', 'offers', 'files', 'reports', 'analyses'];
+let oldServer = false;
+const reload = async () => {
+  await flushDraft();
+  let x = await api('all');
+  for (let i = 0; i < 3 && !oldServer && NEED.some((k) => !Array.isArray(x[k])); i++) { await new Promise((ok) => setTimeout(ok, 1500)); x = await api('all'); }
+  oldServer = NEED.some((k) => !Array.isArray(x[k]));
+  NEED.forEach((k) => { if (!Array.isArray(x[k])) x[k] = []; });
+  if (oldServer) setTimeout(() => toast('Panel güncelleniyor. Birkaç dakika sonra kapatıp yeniden açın.', true), 300);
+  S = x; hideTrash();
+};
 async function refresh() { await reload(); render(); }
 // Kategorisi seçilmeyen kaydı arka planda yapay zekâya sınıflandırtır
 const pending = new Set();
@@ -121,7 +132,8 @@ function field(f, v) {
   const val = v ?? f.def ?? '';
   const a = `name="${f.k}" ${f.req ? 'required' : ''}`;
   let inp;
-  if (f.t === 'area') inp = `<textarea ${a}>${esc(val)}</textarea>`;
+  if (f.t === 'file') inp = `<input type="file" ${a} multiple accept="${ACC}">`;
+  else if (f.t === 'area') inp = `<textarea ${a}>${esc(val)}</textarea>`;
   else if (f.t === 'sel') inp = `<select ${a}>${f.req ? '' : `<option value="">${f.none || 'Seçilmedi'}</option>`}${f.opts.map(([k, l]) => `<option value="${esc(k)}" ${String(k) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   else if (f.t === 'money') inp = `<input ${a} inputmode="decimal" placeholder="0,00" value="${v == null ? '' : esc(Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 }))}">`;
   else if (f.t === 'dt') inp = `<input type="datetime-local" ${a} value="${val ? isoLocal(new Date(val)) : ''}">`;
@@ -141,6 +153,7 @@ function form({ title, fields, row = {}, save, del, hint = '', after = '', ok = 
       const out = {};
       for (const f of fields) {
         const v = el.elements[f.k].value;
+        if (f.t === 'file') { out[f.k] = [...el.elements[f.k].files]; continue; }
         out[f.k] = f.t === 'money' ? parseMoney(v) : f.t === 'dt' ? (v ? new Date(v).toISOString() : null) : f.num ? Number(v) || null : v;
       }
       await save(out);
@@ -187,6 +200,7 @@ function crud(table, id, title, fields, delText, extra = {}, after) {
     del: id && (() => confirmBox(`Bu kaydı silmek istiyor musunuz?`, delText || 'Bu işlem geri alınamaz.', async () => {
       await api(`t/${table}/${id}`, 'DELETE'); await reload();
       if (table === 'folders') location.hash = '#/teklifler';
+      if (table === 'procedures') location.hash = '#/prosedurler';
       render();
     })),
   });
@@ -328,7 +342,7 @@ function procState(p) {
 const procTag = (st) => (!st.next ? (st.last ? '<span class="tag g">Kontrol edildi</span>' : '<span class="tag">Takip yok</span>') : st.due ? '<span class="tag r">Kontrol zamanı</span>' : '<span class="tag g">Güncel</span>');
 
 // Bu hafta hangi günler kayıt girilmiş
-const activeDays = () => new Set([...S.tasks.filter((t) => t.status === 'bitti').map((t) => t.done_at), ...S.cl_checks.map((c) => c.checked_at), ...S.procedure_checks.map((c) => c.created_at)].map((x) => isoDay(new Date(x))));
+const activeDays = () => new Set([...S.tasks.filter((t) => t.status === 'bitti').map((t) => t.done_at), ...S.cl_checks.map((c) => c.checked_at), ...S.procedure_checks.map((c) => c.created_at), ...S.evidence.map((c) => c.created_at)].map((x) => isoDay(new Date(x))));
 function weekDots() {
   const s = Period.start('haftalik', new Date()), a = activeDays(), td = isoDay();
   return `<div class="wk" role="list" aria-label="Bu hafta kayıt girilen günler">${['Pzt', 'Sal', 'Çar', 'Per', 'Cum'].map((n, i) => {
@@ -361,7 +375,7 @@ function activity(type, day, from, to) {
   const g = new Map();
   done.forEach((t) => { const c = cat(t.category_id) || 'Kategorisiz'; g.set(c, [...(g.get(c) || []), t]); });
   const stats = [['Tamamlanan iş', String(done.length)], ['Son tarihine yetişen', dued.length ? `${ok} / ${dued.length}` : '–'], ['Geciken iş', String(late.length)],
-    ['Checklist kontrolü', checks || missed.length ? `${checks} / ${checks + missed.length}` : '–'], ['Prosedür kontrolü', String(procs.length)], ['Kayıt girilen iş günü', `${wa} / ${wd}`]];
+    ['Checklist kontrolü', checks || missed.length ? `${checks} / ${checks + missed.length}` : '–'], ['Prosedür kontrolü', String(procs.length)], ['Eklenen kanıt', String(S.evidence.filter((x) => inn(x.created_at)).length)], ['Kayıt girilen iş günü', `${wa} / ${wd}`]];
   return { type, s, e, key: oz ? `${from}_${to}` : Period.key(type, s), label: oz ? `${fd(from)} – ${fd(to)}` : Period.label(type, s), done, late, missed, checks, procs, orders, offers, stats, groups: [...g].sort((a, b) => b[1].length - a[1].length) };
 }
 const actNow = () => activity(F.rt || 'haftalik', F.rd ? asDate(F.rd) : new Date(), F.rf || isoDay(Period.start('aylik', new Date())), F.rz || isoDay());
@@ -386,7 +400,53 @@ async function aiReport(A, q) {
   return { text: r.text, marks: [...new Set(r.marks)].map((n) => A.done[n - 1]?.id).filter(Boolean) };
 }
 
-const procRows = () => S.procedures.map((p) => [p, procState(p)]).filter(([p, s]) => (!F.ps || (F.ps === 'due' ? s.due : s.last && !s.due)) && (!F.pk || p.kind === F.pk) && (!F.pc || p.category_id === F.pc) && hit(F.pq, p.name, p.code, p.kind, p.scope, p.description)).sort((a, b) => a[0].name.localeCompare(b[0].name, 'tr'));
+const procRows = () => S.procedures.map((p) => [p, procState(p)]).filter(([p, s]) => (!F.ps || (F.ps === 'due' ? s.due : F.ps === 'noev' ? needsEv(p) && !evOf(p.id).length : F.ps === 'nofile' ? !hasFile('procedures', p.id) : s.last && !s.due)) && (!F.pk || p.kind === F.pk) && (!F.pc || p.category_id === F.pc) && hit(F.pq, p.name, p.code, p.kind, p.scope, p.description)).sort((a, b) => a[0].name.localeCompare(b[0].name, 'tr'));
+
+// ---------- Kanıtlar ve analiz ----------
+const evOf = (id) => S.evidence.filter((e) => e.procedure_id === id).sort((a, b) => by('date', -1)(a, b) || by('created_at', -1)(a, b));
+const needsEv = (p) => !p.kind || ['Prosedür', 'Talimat', 'Politika', 'Yönerge', 'Plan'].includes(p.kind);
+const analysis = (id) => { const x = S.analyses.find((r) => r.id === id); try { return x ? { ...JSON.parse(x.data), at: x.updated_at } : null; } catch { return null; } };
+const AST = { var: ['Kanıt var', 'g'], kismi: ['Kısmen', 'a'], eksik: ['Kanıt eksik', 'r'] };
+const hasTask = (t) => S.tasks.some((x) => x.title === t);
+const todoBtn = (t) => (hasTask(t) ? `<span class="mute small">${ic('check')}Yapılacaklarda</span>` : `<button class="lnk" data-act="addtodo" data-t="${esc(t)}">Yapılacaklara ekle</button>`);
+function evForm(pid, id) {
+  const row = id ? find('evidence', id) : {};
+  form({
+    title: id ? 'Kanıtı düzenle' : 'Kanıt ekle', row, ok: id ? 'Kaydedildi' : 'Kanıt eklendi',
+    fields: [{ k: 'title', l: 'Kanıtın adı', req: 1, w: 1 }, { k: 'date', l: 'Tarihi', t: 'date', req: 1, def: isoDay() }, ...(id ? [] : [{ k: 'files', l: 'Fotoğraf veya dosya', t: 'file' }]), { k: 'note', l: 'Not', t: 'area', w: 1 }],
+    save: async ({ files = [], ...d }) => {
+      const big = files.find((f) => f.size > 20 * 1024 * 1024);
+      if (big) throw new Error(`${big.name} 20 MB sınırını aşıyor.`);
+      const r = await api('t/evidence' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', { ...d, procedure_id: pid });
+      try { for (const f of files) await api(`files?owner=evidence&id=${r.id}`, 'POST', f, { 'content-type': f.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name) }); } catch (e) { setTimeout(() => toast(`Kanıt kaydedildi ama dosya yüklenemedi. ${e.message}`, true), 50); } finally { await refresh(); }
+    },
+    del: id && (() => confirmBox('Bu kanıtı silmek istiyor musunuz?', 'Ekli dosyaları da kalıcı olarak silinir.', async () => { await api('t/evidence/' + id, 'DELETE'); await refresh(); })),
+  });
+}
+function docPage(id) {
+  const p = find('procedures', id);
+  if (!p) return empty('Doküman bulunamadı', 'Silinmiş olabilir.', '<a class="btn" href="#/prosedurler">Prosedürlere dön</a>');
+  const s = procState(p), ev = evOf(id), hist = S.procedure_checks.filter((c) => c.procedure_id === id).sort(by('created_at', -1)), A = analysis(id), link = /^https?:\/\//i.test(p.link || '');
+  const kv = [['Doküman kodu', p.code], ['Türü', p.kind], ['Kapsamı', p.scope], ['Revizyon', [p.rev, fd(p.revised)].filter(Boolean).join(', ')], ['Yayımlanma', fd(p.published)], ['Kontrol sıklığı', { 1: 'Her ay', 3: '3 ayda bir', 6: '6 ayda bir', 12: 'Yılda bir', 24: '2 yılda bir' }[p.period_months]], ['Not', p.description]].filter((x) => x[1]);
+  const miss = A?.items.filter((x) => x.state !== 'var').length;
+  return `<a class="back" href="#/prosedurler">${ic('left')}Prosedürler</a>` + head(esc(p.name), '', `<button class="btn" data-act="proc" data-id="${id}">${ic('edit')}Düzenle</button><button class="btn p" data-act="evadd" data-pid="${id}">${ic('plus')}Kanıt ekle</button>`)
+    + `<section class="card"><dl class="kv kv2">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>${link ? `<p class="small" style="margin-top:10px"><a href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Bağlantıyı aç</a></p>` : ''}
+      <h3 class="sub">Doküman dosyası</h3>${fileBox('procedures', id)}</section>
+    <section class="card"><div class="ch"><h2>Kanıtlar</h2><span class="tag">${ev.length}</span></div>${ev.map((e) => `<div class="row one" data-sw="evidence:${e.id}"><div class="t"><button class="ttl" data-act="evedit" data-pid="${id}" data-id="${e.id}">${esc(e.title)}</button>${e.note ? `<div class="desc">${esc(e.note)}</div>` : ''}<div class="meta"><span>${fd(e.date)}</span>${hasFile('evidence', e.id) ? '' : '<span class="tag a">Dosya yok</span>'}</div>${hasFile('evidence', e.id) ? fileBox('evidence', e.id, false) : ''}</div><div class="ra">${clip('evidence', e.id)}</div></div>`).join('') || '<p class="mute small">Henüz kanıt yok. İmzalı form, tutanak, ekran görüntüsü veya fotoğraf ekleyin.</p>'}</section>
+    <section class="card"><div class="ch cl"><h2>Analiz</h2>${A ? `<span class="tag ${miss ? 'a' : 'g'}">${miss ? `${miss} eksik` : 'Eksik yok'}</span>` : ''}<div class="r">${S.ai ? `<button class="btn sm" data-act="analyze" data-id="${id}" ${F.an ? 'disabled' : ''}>${ic('spark')}${F.an === id ? 'İnceleniyor' : A ? 'Yeniden analiz et' : 'Analiz et'}</button>` : '<span class="mute small">Yapay zekâ kapalı</span>'}</div></div>
+      ${A ? `<p class="mute small">${fd(A.at)}, ${ft(A.at)}. ${A.source?.length ? `İncelenen dosya: ${esc(A.source.join(', '))}${A.cut ? ' (uzun olduğu için baş kısmı)' : ''}.` : A.unread ? 'Yüklü dosya okunamadı, yalnızca doküman adına göre genel öneridir.' : 'Dosya yüklü olmadığı için yalnızca doküman adına göre genel öneridir.'}</p>${A.items.map((x) => `<div class="row"><div class="t"><b>${esc(x.need)}</b><div class="meta">${tag(AST, x.state)}${x.evidence.map((i) => find('evidence', i)).filter(Boolean).map((e) => `<span>${esc(e.title)}</span>`).join('')}</div>${x.todo ? `<div class="todo"><span>${esc(x.todo)}</span>${todoBtn(x.todo)}</div>` : ''}</div></div>`).join('')}`
+        : `<p class="mute small">Dokümanın istediklerini eklediğiniz kanıtlarla karşılaştırır, eksikleri söyler. ${hasFile('procedures', id) ? '' : 'Doğru sonuç için önce dokümanın PDF veya Word (.docx) dosyasını ekleyin. '}Doküman dosyasının metni ve kanıtların yalnızca adı, tarihi ve notu yapay zekâya gider.</p>`}</section>
+    <section class="card"><div class="ch"><h2>Kontroller</h2>${p.period_months || s.last ? procTag(s) : ''}<div class="r"><button class="btn sm" data-act="pcheck" data-id="${id}">Kontrol ettim</button></div></div>${hist.slice(0, 5).map((c) => `<div class="row"><div class="t"><b>${fd(c.created_at)}, saat ${ft(c.created_at)}</b>${c.note ? `<div class="desc">${esc(c.note)}</div>` : ''}</div></div>`).join('') || '<p class="mute small">Henüz kontrol kaydı yok.</p>'}${hist.length ? `<button class="lnk" data-act="phist" data-id="${id}">Tüm geçmiş</button>` : ''}</section>`;
+}
+function analysisTab() {
+  const A = analysis('genel'), n = S.procedures.length, c = (f) => S.procedures.filter(f).length, order = { yuksek: 0, normal: 1, dusuk: 2 };
+  const st = [['Kanıtı olmayan', c((p) => needsEv(p) && !evOf(p.id).length), 'noev'], ['Dosyası yüklenmemiş', c((p) => !hasFile('procedures', p.id)), 'nofile'], ['Kontrol zamanı gelen', c((p) => procState(p).due), 'due']];
+  return `<section class="card"><div class="statb">${st.map(([l, v, k]) => `<button data-act="gofil" data-v="${k}"><span>${l}</span><b>${v}</b></button>`).join('')}</div></section>
+    <section class="card"><div class="ch"><h2>Sorumlu olduğum başlıklar</h2></div><textarea data-duty="1" aria-label="Sorumlu olduğum başlıklar" placeholder="Her satıra bir başlık yazın. Örnek:&#10;Disk imha&#10;Yedekleme&#10;Sistem odası kontrolü" style="min-height:120px">${esc(S.duties)}</textarea><p class="mute small" style="margin-top:6px">Boş bırakırsanız dokümanlarınız konularına göre gruplanır.</p></section>
+    ${A ? `<p class="mute small" style="margin:16px 2px 10px">Son analiz: ${fd(A.at)}, ${ft(A.at)}. Doküman adlarına, kanıt ve kontrol kayıtlarına bakılarak hazırlandı, dokümanların içeriği okunmadı. Ayrıntı için dokümanı açıp orada analiz edin.</p>${[...A.items].sort((a, b) => order[a.pri] - order[b.pri]).map((x) => `<section class="card"><div class="ch"><h2>${esc(x.topic)}</h2>${tag(PRI, x.pri)}</div>${x.gap ? `<p class="small">${esc(x.gap)}</p>` : ''}${x.todos.map((t) => `<div class="todo"><span>${esc(t)}</span>${todoBtn(t)}</div>`).join('')}
+      ${x.docs.length ? `<div class="meta" style="margin-top:10px">${x.docs.map((i) => find('procedures', i)).filter(Boolean).map((p) => `<a class="tag b" href="#/dokuman/${p.id}">${esc(p.code || p.name)}</a>`).join('')}</div>` : ''}</section>`).join('')}`
+      : `<div style="margin-top:14px">${empty(n ? 'Henüz analiz yok' : 'Önce dokümanlarınızı ekleyin', n ? 'Başlıklarınızı yazıp Analiz et düğmesine basın.' : 'Dokümanlar sekmesinden listenizi aktarın.')}</div>`}`;
+}
 
 // ---------- Prosedür yazma ----------
 const secs = (d) => { try { const l = JSON.parse(d.sections || '[]'); return Array.isArray(l) ? l.map((x) => ({ h: String(x.h || ''), t: String(x.t || '') })) : []; } catch { return []; } };
@@ -579,14 +639,16 @@ const PAGES = {
   },
   prosedurler: {
     top: () => {
-      const tabs = `<div class="tabs" role="tablist"><button role="tab" aria-selected="${!F.pt}" data-act="filter" data-k="pt" data-v="">Dokümanlar <span>${S.procedures.length}</span></button><button role="tab" aria-selected="${F.pt === 'd'}" data-act="filter" data-k="pt" data-v="d">Oluşturulacaklar <span>${S.drafts.filter((d) => d.status !== 'dosya').length}</span></button></div>`;
+      const tabs = `<div class="tabs" role="tablist"><button role="tab" aria-selected="${!F.pt}" data-act="filter" data-k="pt" data-v="">Dokümanlar <span>${S.procedures.length}</span></button><button role="tab" aria-selected="${F.pt === 'd'}" data-act="filter" data-k="pt" data-v="d">Yazılacaklar <span>${S.drafts.filter((d) => d.status !== 'dosya').length}</span></button><button role="tab" aria-selected="${F.pt === 'a'}" data-act="filter" data-k="pt" data-v="a">Analiz</button></div>`;
+      if (F.pt === 'a') return head('Prosedür Analizi', 'Sorumluluklarınıza göre eksikler ve yapılacaklar.', S.ai ? `<button class="btn p" data-act="analyze" ${F.an ? 'disabled' : ''}>${ic('spark')}${F.an === 'genel' ? 'İnceleniyor' : 'Analiz et'}</button>` : '') + tabs;
       if (F.pt === 'd') return head('Oluşturulacak Prosedürler', 'Yazdığınız dokümanlar burada durur, hazır olunca dosyalanır.', addBtn('draft', 'Yeni yaz')) + tabs;
       const kinds = [...new Set(S.procedures.map((p) => p.kind).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'tr'));
       return head('Prosedürler', 'Sorumluluğunuzdaki dokümanlar ve kontrol durumları.', addBtn('proc', 'Yeni')) + tabs
         + `<div class="acts more"><button class="btn sm" data-act="implist">${ic('list')}Listeden ekle</button><label class="btn sm upb">${ic('clip')}Dosya yükle<input type="file" multiple data-bulk="1" aria-label="Doküman dosyaları yükle" accept="${ACC}"></label>${S.procedures.length ? `<button class="btn sm" data-act="selmode" aria-pressed="${!!F.sel}">${ic('check')}${F.sel ? 'Seçimi bitir' : 'Seç'}</button>` : ''}</div>
-        <div class="bar">${seg('ps', [['', 'Tümü'], ['due', 'Kontrol zamanı'], ['ok', 'Güncel']], F.ps || '')}${kinds.length > 1 ? `<select data-f="pk" aria-label="Tür"><option value="">Tüm türler</option>${kinds.map((k) => `<option ${F.pk === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>` : ''}${catSel('pc', 'procedures')}${search('pq')}</div>`;
+        <div class="bar">${seg('ps', [['', 'Tümü'], ['due', 'Kontrol zamanı'], ['ok', 'Güncel'], ['noev', 'Kanıtı yok'], ['nofile', 'Dosyası yok']], F.ps || '')}${kinds.length > 1 ? `<select data-f="pk" aria-label="Tür"><option value="">Tüm türler</option>${kinds.map((k) => `<option ${F.pk === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>` : ''}${catSel('pc', 'procedures')}${search('pq')}</div>`;
     },
     list: () => {
+      if (F.pt === 'a') return analysisTab();
       if (F.pt === 'd') {
         const r = [...S.drafts].sort((a, b) => (a.status === 'dosya') - (b.status === 'dosya') || by('created_at', -1)(a, b));
         if (!r.length) return empty('Henüz taslak yok', 'Adını ve ana başlıklarını yazın, yapay zekâ ilk metni hazırlasın.', addBtn('draft', 'Yeni yaz'));
@@ -599,8 +661,8 @@ const PAGES = {
         + paged('pr', r, (x) => `<div class="card">${x.map(([p, s]) => {
           const link = /^https?:\/\//i.test(p.link || ''), hist = S.procedure_checks.some((c) => c.procedure_id === p.id);
           return `<div class="row one" ${F.sel ? '' : `data-sw="procedures:${p.id}"`}>${F.sel ? `<button class="ck" role="checkbox" aria-checked="${F.sel.has(p.id)}" data-act="selone" data-id="${p.id}" aria-label="${esc(p.name)}">${ic('check')}</button>` : ''}
-          <div class="t"><button class="ttl" data-act="${F.sel ? 'selone' : 'proc'}" data-id="${p.id}">${esc(p.name)}</button>${p.description ? `<div class="desc">${esc(p.description)}</div>` : ''}
-          <div class="meta">${p.code ? `<b>${esc(p.code)}</b>` : ''}${p.kind ? `<span class="tag">${esc(p.kind)}</span>` : catTag(p)}${p.rev || p.published ? `<span>${p.rev ? `Rev. ${esc(p.rev)}` : ''}${p.revised || p.published ? `${p.rev ? ', ' : ''}${fd(p.revised || p.published)}` : ''}</span>` : ''}${link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Bağlantıyı aç</a>` : ''}</div>
+          <div class="t">${F.sel ? `<button class="ttl" data-act="selone" data-id="${p.id}">${esc(p.name)}</button>` : `<a class="ttl" href="#/dokuman/${p.id}">${esc(p.name)}</a>`}${p.description ? `<div class="desc">${esc(p.description)}</div>` : ''}
+          <div class="meta">${p.code ? `<b>${esc(p.code)}</b>` : ''}${p.kind ? `<span class="tag">${esc(p.kind)}</span>` : catTag(p)}${evOf(p.id).length ? `<span class="tag g">${evOf(p.id).length} kanıt</span>` : ''}${p.rev || p.published ? `<span>${p.rev ? `Rev. ${esc(p.rev)}` : ''}${p.revised || p.published ? `${p.rev ? ', ' : ''}${fd(p.revised || p.published)}` : ''}</span>` : ''}${link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Bağlantıyı aç</a>` : ''}</div>
           ${p.period_months || s.last ? `<div class="meta">${procTag(s)}<span>${s.last ? `Son kontrol ${fd(s.last.created_at)}` : 'Hiç kontrol edilmedi'}${s.next ? `, sonraki ${fd(s.next.toISOString())}` : ''}</span></div>` : ''}${hasFile('procedures', p.id) ? fileBox('procedures', p.id, false) : ''}</div>
           ${F.sel ? '' : `<div class="ra">${hist ? `<button class="ib s" data-act="phist" data-id="${p.id}" aria-label="Kontrol geçmişi" title="Kontrol geçmişi">${ic('todo')}</button>` : ''}<button class="ib s" data-act="pcheck" data-id="${p.id}" aria-label="Kontrol ettim" title="Kontrol ettim">${ic('done')}</button>${clip('procedures', p.id)}</div>`}</div>`;
         }).join('')}</div>`);
@@ -641,7 +703,7 @@ const PAGES = {
       const n = AIT.reduce((a, t) => a + S[t].filter(noCat).length, 0);
       b = `<section class="card"><div class="row" style="align-items:center"><div class="t"><b>Yapay zekâ</b><div class="meta">Yazım hatalarını düzeltir, kategori seçer, sesinizi yazıya çevirir ve faaliyet özetini yazar.</div></div><button class="btn sm" data-act="aitog" role="switch" aria-checked="${S.ai}">${S.ai ? 'Açık' : 'Kapalı'}</button></div>
         <div class="row" style="align-items:center"><div class="t"><b>Kategorisiz kayıtlar</b><div class="meta">${n ? `${n} kayıt bekliyor.` : 'Bekleyen kayıt yok.'}</div></div>${n && S.ai ? `<button class="btn sm" data-act="aiall" ${F.busy ? 'disabled' : ''}>${F.busy ? 'Çalışıyor' : 'Sınıflandır'}</button>` : ''}</div>
-        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Prosedür yazdırırken dokümanın adı, başlıkları, notlarınız ve yazılmış bölümleri de gider. Eklediğiniz dosyalar, teklif tutarları ve şifreniz gönderilmez.</div></div></div>
+        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Prosedür yazdırırken dokümanın adı, başlıkları, notlarınız ve yazılmış bölümleri de gider. Prosedür analizinde o dokümanın dosya metni ile kanıtların adı, tarihi ve notu gider. Kanıt dosyalarının içi, diğer dosyalar, teklif tutarları ve şifreniz gönderilmez.</div></div></div>
         <div class="row"><div class="t"><b>Nasıl öğrenir</b><div class="desc">Yanlış seçilen kategoriyi düzelttiğinizde sonraki seçimlerde örnek alınır.</div></div></div></section>`;
     } else {
       b = `<section class="card">${[['Ad', S.name ? esc(S.name) : 'Belirtilmedi', '<button class="btn sm" data-act="name">Değiştir</button>'],
@@ -679,7 +741,8 @@ function shell() {
   const dark = document.documentElement.dataset.theme === 'dark';
   const cnt = { yapilacaklar: openTasks().length, prosedurler: S.procedures.filter((p) => procState(p).due).length,
     checklist: lists().reduce((a, l) => { const k = Period.key(l.period, new Date()); return a + items(l.id).filter((i) => !chk(i.id, k)).length; }, 0) };
-  const link = ([k, l, i]) => `<a class="nav ${k === page ? 'on' : ''}" href="#/${k}" ${k === page ? 'aria-current="page"' : ''}>${ic(i)}${l}${cnt[k] ? `<span class="n" aria-label="${cnt[k]} bekleyen">${cnt[k]}</span>` : ''}</a>`;
+  const here = page === 'dokuman' ? 'prosedurler' : page;
+  const link = ([k, l, i]) => `<a class="nav ${k === here ? 'on' : ''}" href="#/${k}" ${k === here ? 'aria-current="page"' : ''}>${ic(i)}${l}${cnt[k] ? `<span class="n" aria-label="${cnt[k]} bekleyen">${cnt[k]}</span>` : ''}</a>`;
   const bot = (k, l, i) => `<a href="#/${k}" class="${k === page ? 'on' : ''}">${ic(i)}${l}</a>`;
   return `<div class="app"><aside class="side" id="side"><div class="brand">${LOGO}<div><b>Panelim</b><small>Kişisel iş takibi</small></div></div>
     <nav aria-label="Menü">${NAV.map(([t, l]) => `<h3>${t}</h3>${l.map(link).join('')}`).join('')}</nav><div class="foot">${link(['ayarlar', 'Ayarlar', 'gear'])}</div></aside><div id="scrim" class="scrim" data-act="menu" hidden></div>
@@ -690,7 +753,7 @@ function shell() {
 function render() {
   if (!S) return;
   const [p = '', a] = location.hash.replace(/^#\/?/, '').split('/');
-  page = Object.hasOwn(PAGES, p) ? p : '';
+  page = Object.hasOwn(PAGES, p) || p === 'dokuman' ? p : '';
   const route = page + '/' + (a || ''), y = scrollY;
   // Arka planda yenilenirken yarım kalan yazı kaybolmasın
   const same = route === lastRoute, qf = same && $('form.quick'), ae = document.activeElement;
@@ -700,7 +763,7 @@ function render() {
   const sideY = $('#side')?.scrollTop || 0;
   $('#root').innerHTML = shell();
   $('#side').scrollTop = sideY;
-  const pg = page === 'teklifler' && a ? folderPage(a) : page === 'prosedurler' && a ? draftPage(a) : typeof PAGES[page] === 'function' ? PAGES[page](a) : PAGES[page].top() + `<div id="list">${PAGES[page].list()}</div>`;
+  const pg = page === 'teklifler' && a ? folderPage(a) : page === 'prosedurler' && a ? draftPage(a) : page === 'dokuman' ? docPage(a) : typeof PAGES[page] === 'function' ? PAGES[page](a) : PAGES[page].top() + `<div id="list">${PAGES[page].list()}</div>`;
   $('#page').innerHTML = pg;
   if (keep && $('form.quick')) {
     const f = $('form.quick');
@@ -894,6 +957,15 @@ async function startRec() {
   drawMic();
 }
 const ACT = {
+  evadd: (d) => evForm(d.pid), evedit: (d) => evForm(d.pid, d.id),
+  gofil: (d) => { F.pt = ''; F.ps = d.v; F.pk = ''; F.pq = ''; F.pc = ''; resetPages(); render(); },
+  addtodo: (d) => run(async () => { const r = await api('t/tasks', 'POST', { title: d.t, status: 'yapilacak', priority: 'normal' }); await refresh(); aiCat('tasks', r.id); }, 'Yapılacaklara eklendi'),
+  analyze: (d) => run(async () => {
+    if (F.an) return;
+    const t = $('[data-duty]'); if (t && t.value.trim() !== S.duties) { S.duties = t.value.trim(); await api('duties', 'POST', { text: S.duties }); }
+    F.an = d.id || 'genel'; render();
+    try { await api('ai/analyze', 'POST', { id: d.id, today: isoDay() }); await reload(); toast('Analiz hazır'); } finally { F.an = null; if (S) render(); }
+  }),
   draft: (d) => FORMS.draft(d.id),
   undo: () => { const t = trash; if (!t) return; clearTimeout(t.timer); trash = null; $('#toast').className = ''; run(refresh); },
   swdel: (d) => { const [t, id] = d.v.split(':'); if (t === 'drafts' && D?.id === id) D = null; softDel(t, [id]); },
@@ -1024,6 +1096,7 @@ document.addEventListener('change', (e) => {
     if (d.jump === 'rz' && (F.rf || isoDay(Period.start('aylik', new Date()))) > el.value) F.rf = el.value;
     render();
   }
+  if (d.duty) run(async () => { S.duties = el.value.trim(); await api('duties', 'POST', { text: S.duties }); }, 'Kaydedildi');
   if (d.rep) run(() => saveRep(d.rep, el.value), 'Özet kaydedildi');
   if (d.stage) run(async () => { await api('t/folders/' + d.stage, 'PUT', { stage: el.value }); await refresh(); }, 'Aşama güncellendi');
   if (d.up && el.files.length) run(async () => {

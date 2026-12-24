@@ -1,5 +1,5 @@
 // Panelim - Cloudflare Worker API (D1: veriler, KV: dosyalar, Workers AI: kategori ve özet)
-import { classify, range, section, speech, split, summary } from './ai.js';
+import { analyzeAll, analyzeDoc, classify, range, readFiles, section, speech, split, summary } from './ai.js';
 
 const TABLES = {
   categories: ['type', 'name', 'sort'],
@@ -7,6 +7,7 @@ const TABLES = {
   cl_lists: ['name', 'description', 'period', 'sort'],
   cl_items: ['list_id', 'text', 'sort'],
   procedures: ['name', 'code', 'description', 'category_id', 'period_months', 'link', 'ai', 'kind', 'scope', 'published', 'revised', 'rev', 'retention'],
+  evidence: ['procedure_id', 'title', 'date', 'note'],
   drafts: ['name', 'kind', 'notes', 'sections', 'status', 'procedure_id'],
   procedure_checks: ['procedure_id', 'note'],
   orders: ['product', 'quantity', 'supplier', 'amount', 'currency', 'category_id', 'order_date', 'status', 'reason', 'note', 'folder_id', 'ai'],
@@ -15,11 +16,11 @@ const TABLES = {
 };
 const REQUIRED = {
   categories: 'name', tasks: 'title', cl_lists: 'name', cl_items: 'text', procedures: 'name',
-  procedure_checks: 'procedure_id', drafts: 'name', orders: 'product', folders: 'name', offers: 'company',
+  procedure_checks: 'procedure_id', drafts: 'name', evidence: 'title', orders: 'product', folders: 'name', offers: 'company',
 };
 // Geçmiş raporlar bozulmasın diye silinmez, arşivlenir
 const SOFT = new Set(['cl_lists', 'cl_items']);
-const FILE_OWNERS = { tasks: 1, procedures: 1, orders: 1, folders: 1, offers: 1 };
+const FILE_OWNERS = { evidence: 1, tasks: 1, procedures: 1, orders: 1, folders: 1, offers: 1 };
 const MAX_FILE = 20 * 1024 * 1024;
 const SESSION_DAYS = 90;
 
@@ -67,8 +68,10 @@ const MIGRATIONS = {
   3: [`ALTER TABLE tasks ADD COLUMN raw TEXT`, `ALTER TABLE reports ADD COLUMN marks TEXT`],
   4: ['kind', 'scope', 'published', 'revised', 'rev', 'retention'].map((c) => `ALTER TABLE procedures ADD COLUMN ${c} TEXT`).concat(
     `CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, name TEXT, kind TEXT, notes TEXT, sections TEXT, status TEXT, procedure_id TEXT, created_at TEXT)`),
+  5: [`CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, procedure_id TEXT, title TEXT, date TEXT, note TEXT, created_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS analyses (id TEXT PRIMARY KEY, data TEXT, updated_at TEXT)`],
 };
-const VERSION = 4;
+const VERSION = 5;
 async function migrate(db, from) {
   for (let v = from + 1; v <= VERSION; v++) {
     for (const q of MIGRATIONS[v]) {
@@ -186,7 +189,8 @@ async function removeRow(env, table, id) {
     ]);
   }
   if (table === 'procedures') {
-    await db.batch([db.prepare(`DELETE FROM procedure_checks WHERE procedure_id=?`).bind(id), db.prepare(`UPDATE drafts SET procedure_id=NULL WHERE procedure_id=?`).bind(id)]);
+    await removeFiles(env, `owner='evidence' AND owner_id IN (SELECT id FROM evidence WHERE procedure_id=?)`, id);
+    await db.batch([db.prepare(`DELETE FROM evidence WHERE procedure_id=?`).bind(id), db.prepare(`DELETE FROM analyses WHERE id=?`).bind(id), db.prepare(`DELETE FROM procedure_checks WHERE procedure_id=?`).bind(id), db.prepare(`UPDATE drafts SET procedure_id=NULL WHERE procedure_id=?`).bind(id)]);
   }
   if (table === 'categories') {
     await db.batch(['tasks', 'procedures', 'orders', 'folders'].map((t) => db.prepare(`UPDATE ${t} SET category_id=NULL WHERE category_id=?`).bind(id)));
@@ -229,6 +233,41 @@ async function processEntry(env, table, id, wantFix) {
     await db.prepare(`UPDATE ${table} SET category_id=?, ai=1 WHERE id=? AND category_id IS NULL`).bind(cid, id).run();
   }
   return { ok: true };
+}
+
+const saveAnalysis = async (db, id, data) => {
+  await db.prepare(`INSERT OR REPLACE INTO analyses (id,data,updated_at) VALUES (?,?,?)`).bind(id, JSON.stringify(data), now()).run();
+  return data;
+};
+const READABLE = /\.(pdf|docx|xlsx|xlsm|xls)$/i;
+// Tek doküman: metindeki gereklilikleri kanıtlarla karşılaştırır
+async function analyzeOne(env, id, today) {
+  const db = env.DB, q = (sql, ...a) => db.prepare(sql).bind(...a).all().then((x) => x.results);
+  const doc = await db.prepare(`SELECT * FROM procedures WHERE id=?`).bind(id).first();
+  if (!doc) throw new Fail(404, 'Doküman bulunamadı.');
+  const ev = await q(`SELECT * FROM evidence WHERE procedure_id=? ORDER BY date DESC LIMIT 60`, id);
+  const evFiles = await q(`SELECT owner_id, name FROM files WHERE owner='evidence' AND owner_id IN (SELECT id FROM evidence WHERE procedure_id=?)`, id);
+  const last = await db.prepare(`SELECT MAX(created_at) AS d FROM procedure_checks WHERE procedure_id=?`).bind(id).first();
+  const files = (await q(`SELECT * FROM files WHERE owner='procedures' AND owner_id=? ORDER BY created_at DESC`, id)).filter((f) => READABLE.test(f.name) && f.size < 10e6).slice(0, 2);
+  const data = [];
+  for (const f of files) { const x = await env.FILES.get(f.id, 'arrayBuffer'); if (x) data.push({ name: f.name, mime: f.mime, data: x }); }
+  const read = await readFiles(env, data, 32000);
+  const items = await aiCall(async () => analyzeDoc(env, {
+    code: doc.code, name: doc.name, kind: doc.kind, duties: (await getMeta(db, 'duties'))?.slice(0, 3000), today, last: last?.d?.slice(0, 10), text: read.map((x) => x.text).join('\n\n'),
+    evidence: ev.map((e) => ({ ...e, files: evFiles.filter((f) => f.owner_id === e.id).map((f) => f.name) })),
+  }));
+  return saveAnalysis(db, id, { items, source: read.map((x) => x.name), cut: read.some((x) => x.cut), unread: files.length > 0 && !read.length });
+}
+// Genel: sorumluluk başlıkları, dokümanlar ve kanıtlar
+async function analyzeEvery(env, today) {
+  const db = env.DB;
+  const { results } = await db.prepare(`SELECT p.id, p.code, p.name, p.kind,
+    (SELECT COUNT(*) FROM files f WHERE f.owner='procedures' AND f.owner_id=p.id) AS files,
+    (SELECT COUNT(*) FROM evidence e WHERE e.procedure_id=p.id) AS ev, (SELECT MAX(date) FROM evidence e WHERE e.procedure_id=p.id) AS evLast,
+    (SELECT MAX(created_at) FROM procedure_checks c WHERE c.procedure_id=p.id) AS last FROM procedures p ORDER BY p.name LIMIT 250`).all();
+  if (!results.length) throw new Fail(400, 'Önce dokümanlarınızı ekleyin.');
+  const items = await aiCall(async () => analyzeAll(env, { today, duties: (await getMeta(db, 'duties')) || '', docs: results }));
+  return saveAnalysis(db, 'genel', { items });
 }
 
 async function handle(req, env) {
@@ -288,6 +327,10 @@ async function handle(req, env) {
     return json({ ok: true });
   }
 
+  if (p[0] === 'duties' && m === 'POST') {
+    await db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES ('duties',?)`).bind(String((await body()).text || '').trim().slice(0, 6000)).run();
+    return json({ ok: true });
+  }
   if (p[0] === 'ai-setting' && m === 'POST') {
     await db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES ('ai',?)`).bind((await body()).on ? '1' : '0').run();
     return json({ ok: true });
@@ -314,6 +357,10 @@ async function handle(req, env) {
       const today = /^\d{4}-\d{2}-\d{2}$/.test(b.today) ? b.today : now().slice(0, 10);
       return json({ items: await aiCall(() => split(env, text, today, b.kind === 'yapilacak' ? 'yapilacak' : 'yapildi')) });
     }
+    if (p[1] === 'analyze') {
+      const today = /^\d{4}-\d{2}-\d{2}$/.test(b.today) ? b.today : now().slice(0, 10);
+      return json(await (b.id ? analyzeOne(env, String(b.id), today) : analyzeEvery(env, today)));
+    }
     if (p[1] === 'section') {
       const cutS = (v, n) => String(v || '').slice(0, n);
       if (!b.name || !b.heading) throw new Fail(400, 'Başlık boş.');
@@ -332,9 +379,9 @@ async function handle(req, env) {
   }
 
   if (p[0] === 'all' && m === 'GET') {
-    const names = [...Object.keys(TABLES), 'cl_checks', 'files', 'reports'];
+    const names = [...Object.keys(TABLES), 'cl_checks', 'files', 'reports', 'analyses'];
     const res = await db.batch(names.map((n) => db.prepare(`SELECT * FROM ${n}`)));
-    const out = { name: await getMeta(db, 'name'), ai: (await getMeta(db, 'ai')) !== '0' };
+    const out = { name: await getMeta(db, 'name'), ai: (await getMeta(db, 'ai')) !== '0', duties: (await getMeta(db, 'duties')) || '' };
     names.forEach((n, i) => { out[n] = res[i].results; });
     return json(out);
   }
@@ -371,10 +418,12 @@ async function handle(req, env) {
   }
   if (p[0] === 'bulk-delete' && m === 'POST') {
     const b = await body(), ids = JSON.stringify((Array.isArray(b.ids) ? b.ids : []).map(String).slice(0, 1000));
-    const inn = `IN (SELECT value FROM json_each(?))`;
-    const { results } = await db.prepare(`SELECT id FROM files WHERE owner='procedures' AND owner_id ${inn}`).bind(ids).all();
+    const inn = `IN (SELECT value FROM json_each(?))`, fq = `(owner='procedures' AND owner_id ${inn}) OR (owner='evidence' AND owner_id IN (SELECT id FROM evidence WHERE procedure_id ${inn}))`;
+    const { results } = await db.prepare(`SELECT id FROM files WHERE ${fq}`).bind(ids, ids).all();
     await db.batch([
-      db.prepare(`DELETE FROM files WHERE owner='procedures' AND owner_id ${inn}`).bind(ids),
+      db.prepare(`DELETE FROM files WHERE ${fq}`).bind(ids, ids),
+      db.prepare(`DELETE FROM evidence WHERE procedure_id ${inn}`).bind(ids),
+      db.prepare(`DELETE FROM analyses WHERE id ${inn}`).bind(ids),
       db.prepare(`DELETE FROM procedure_checks WHERE procedure_id ${inn}`).bind(ids),
       db.prepare(`UPDATE drafts SET procedure_id=NULL WHERE procedure_id ${inn}`).bind(ids),
       db.prepare(`DELETE FROM procedures WHERE id ${inn}`).bind(ids),

@@ -3,7 +3,7 @@
 Kişisel iş takip paneli. Kullanıcı Türkçe konuşur, teknik ayrıntı istemez. Yanıtlar kısa ve Türkçe olsun.
 
 ## Güncelleme akışı
-1. İsteneni yap, `test/calistir.sh` ve `test/calistir.sh prosedur` ile dene, telefon ekran görüntülerine bak.
+1. İsteneni yap, `test/calistir.sh` ve `test/calistir.sh prosedur`, `test/calistir.sh kanit` ile dene, telefon ekran görüntülerine bak.
 2. Kullanıcıya ne değiştiğini kısaca anlat, gerekiyorsa ekran görüntüsü göster ve "Yayınlayayım mı?" diye sor.
 3. Kullanıcı bu soruya "onayla" veya "evet" deyince değişikliği doğrudan `main` dalına gönder. PR açma.
    Onay yalnızca o değişiklik içindir, sonraki değişiklikte yeniden sor.
@@ -12,6 +12,8 @@ Kişisel iş takip paneli. Kullanıcı Türkçe konuşur, teknik ayrıntı istem
 ## Yapı
 - `src/index.js`: API, giriş, veritabanı. `src/ai.js`: Workers AI (yazım, kategori, ses, ayırma, özet).
 - `public/app.js`: arayüz (çatı kütüphanesi yok). `public/period.js`: dönem hesapları. `public/report.js`: PDF raporları.
+- `evidence` tablosu dokümana bağlı kanıtlar, `analyses` tablosu son analiz sonucudur (`genel` = tüm başlıklar). Kanıt gösterilemeyen gereklilik kodda "eksik" sayılır.
+- Ekran, sunucudan gelmeyen tabloları boş sayar (`NEED`). Yeni tablo eklenince bu listeye de ekle.
 - `public/docs.js`: doküman listesi okuma, dosya adından doküman bulma, Word üretimi.
 - `test/`: sahte yapay zekâyla telefon testi, yayına girmez.
 

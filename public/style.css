@@ -257,3 +257,9 @@ a.ttl{display:block;color:inherit;text-decoration:none}a.ttl:hover{color:var(--a
 .swdel button{width:100%;height:100%;background:#b3261e;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;font-weight:500}
 @media(max-width:600px){.fin .btn{flex:1;padding:0 8px}.acts.more .btn{flex:1;padding:0 6px}.selbar{padding:8px 10px;gap:6px}.selbar .btn{padding:0 9px}}
 @media(max-width:600px){.acts.more svg{display:none}}
+.sub{font-size:13px;font-weight:600;margin:16px 0 0}.kv2{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 20px}
+.todo{display:flex;align-items:center;gap:6px 12px;justify-content:space-between;background:var(--soft);border-radius:9px;padding:7px 11px;margin-top:8px;font-size:13px}.todo>span:first-child{min-width:0;overflow-wrap:anywhere}.todo .lnk{flex:none}.todo .mute{display:inline-flex;align-items:center;gap:4px;flex:none}.todo svg{width:14px;height:14px}
+.statb{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.statb button{text-align:left;padding:8px 10px;border-radius:9px;display:flex;flex-direction:column;justify-content:space-between;gap:4px}.statb button:hover{background:var(--soft)}.statb span{font-size:12.5px;color:var(--mute)}.statb b{font-size:20px;font-weight:600}
+input[type=file]{padding:7px 9px;height:auto;font-size:13px}.tabs{overflow-x:auto;scrollbar-width:none}.tabs button{white-space:nowrap}
+a.tag{text-decoration:none;padding:5px 9px}
+@media(max-width:600px){.statb{gap:2px}.statb button{padding:6px}.kv2{grid-template-columns:1fr 1fr}.todo{flex-direction:column;align-items:flex-start}.todo .lnk{padding:6px 0}}
