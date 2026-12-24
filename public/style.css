@@ -204,3 +204,39 @@ table{table-layout:fixed}
 .acts:empty{display:none}
 td .tag{white-space:normal}
 @media(min-width:1121px){.to th:nth-child(1){width:29%}.to th:nth-child(6){width:13%}.to th:nth-child(7){width:56px}.tp th:nth-child(5){width:212px}.tf th:nth-child(5){width:232px}}
+.seg{position:relative;scrollbar-width:none}.seg::-webkit-scrollbar{display:none}
+textarea.line{min-height:40px;height:40px;resize:none;line-height:1.45;padding:9px 11px;overflow-y:auto}
+.quick .inl{align-items:flex-start}
+.inl textarea{flex:1;min-width:0}
+.ttl{font-weight:500}
+.rv{border:1px solid var(--line);border-radius:12px;padding:6px 12px 12px;margin:0 0 12px;min-width:0}
+.rvh{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}.rvh b{font-size:13px;font-weight:600;color:var(--acc-text)}.rvh .ib{margin-right:-8px}
+.rv textarea{min-height:58px;resize:none}.rv select{padding:0 4px 0 9px}
+.rvb{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.said{font-size:13px;color:var(--mute);margin-bottom:8px}.said summary{cursor:pointer;padding:6px 0}.said p{overflow-wrap:anywhere}
+@media(max-width:1120px){
+ .ib.s{width:40px;height:40px}.seg button{padding:8px 13px}.btn.sm{height:38px}.ra .ib{margin-top:-9px}.ra{margin-right:-8px}
+ .file,.addf{min-height:38px}.file button{padding:10px}
+ .side .nav{padding:11px 10px}
+ .bar .pn,.bar input,.bar select{height:42px}
+ .bottom>*{min-width:0}
+ .to td.act,.tf td.act:not(:has(.btn)){position:absolute;top:4px;right:6px;border:0;margin:0;padding:0}
+ .to td:first-child{padding-right:40px}
+ tbody tr:last-child{margin-bottom:0}
+}
+@media(max-width:600px){
+ .head{flex-wrap:nowrap;align-items:flex-start;gap:10px;margin-bottom:14px}.head>div:first-child{flex:1;min-width:0}.head h1{overflow-wrap:anywhere}
+ .head .acts{width:auto;flex:none;justify-content:flex-end}.head .acts .btn{flex:none;padding:0 12px}
+ .head:has(.acts .btn+.btn){flex-wrap:wrap}.head:has(.acts .btn+.btn) .acts{width:100%}.head:has(.acts .btn+.btn) .acts .btn{flex:1}
+ .quick .inl{display:grid;grid-template-columns:1fr 1fr 1fr}.quick[data-ask] .inl{grid-template-columns:1fr 2fr}.quick .inl textarea,.quick .inl>input{grid-column:1/-1}.quick .inl .btn{height:44px;padding:0 6px}
+ .bar{gap:8px}.bar .seg{flex:1 1 100%}.bar .seg button{flex:1 0 auto}
+ .bar select{flex:1 1 40%;min-width:0}.bar .search{flex:1 1 45%;min-width:120px}
+ .card{padding:15px 14px}.quick{padding:10px}
+ .df .btn{flex:1;height:44px}
+ .row{gap:10px}
+ .wk span{flex:1;justify-content:center;padding:0 4px}
+}
+.ml{display:none}
+@media(max-width:600px){.quick[data-line] .ml{display:inline}}
+@media(max-width:600px){.card.tcard{padding:0}.head p{display:none}.one .ra .ib:last-child:not(.clipl){display:none}.bar .pn span{font-size:12.5px}.bar input[type=date]{flex:1 1 130px}}
+@media(max-width:1120px){.ttl{padding:9px 0;margin:-9px 0}}

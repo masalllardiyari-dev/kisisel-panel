@@ -171,11 +171,11 @@ const catF = (type) => ({ k: 'category_id', l: 'Kategori', t: 'sel', none: S.ai 
 
 const FORMS = {
   task: (id, preset) => crud('tasks', id, 'İş', [
-    { k: 'title', l: 'İş', req: 1, w: 1 }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
+    { k: 'title', l: 'İş', t: 'area', req: 1, w: 1 }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
     catF('tasks'), { k: 'priority', l: 'Öncelik', t: 'sel', req: 1, def: 'normal', opts: pick(PRI) },
     { k: 'due', l: 'Son tarih', t: 'date' }, { k: 'status', l: 'Durum', t: 'sel', req: 1, def: 'yapilacak', opts: pick(TST) },
     ...((id && find('tasks', id).status === 'bitti') ? [{ k: 'done_at', l: 'Yapıldığı zaman', t: 'dt', req: 1 }] : []),
-  ], 'İş ve ekli dosyaları kalıcı olarak silinir.', { row: preset, map: (d) => ({ ...d, done_at: d.status === 'bitti' ? d.done_at || find('tasks', id)?.done_at || new Date().toISOString() : null }) }),
+  ], 'İş ve ekli dosyaları kalıcı olarak silinir.', { row: preset, map: (d) => ({ ...d, title: d.title.replace(/\s+/g, ' ').trim(), done_at: d.status === 'bitti' ? d.done_at || find('tasks', id)?.done_at || new Date().toISOString() : null }) }),
   proc: (id) => crud('procedures', id, 'Prosedür', [
     { k: 'name', l: 'Prosedür adı', req: 1, w: 1 }, { k: 'code', l: 'Doküman no' }, catF('procedures'),
     { k: 'period_months', l: 'Kontrol sıklığı', t: 'sel', num: 1, opts: [[1, 'Her ay'], [3, '3 ayda bir'], [6, '6 ayda bir'], [12, 'Yılda bir'], [24, '2 yılda bir']] },
@@ -221,14 +221,16 @@ const head = (t, sub, acts = '') => `<div class="head"><div><h1>${t}</h1>${sub ?
 const addBtn = (act, l, extra = '') => `<button class="btn p" data-act="${act}" ${extra}>${ic('plus')}${l}</button>`;
 const empty = (b, t, a = '') => `<div class="card empty"><b>${b}</b>${t}${a ? `<div>${a}</div>` : ''}</div>`;
 const seg = (k, opts, cur) => `<div class="seg">${opts.map(([v, l]) => `<button data-act="filter" data-k="${k}" data-v="${v}" aria-pressed="${v === cur}">${l}</button>`).join('')}</div>`;
-const catSel = (k, type) => (cats(type).length > 1 ? `<select data-f="${k}" aria-label="Kategori"><option value="">Tüm kategoriler</option>${cats(type).map((c) => `<option value="${c.id}" ${F[k] === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : '');
+const catSel = (k, type) => (cats(type).length > 1 ? `<select data-f="${k}" aria-label="Kategori"><option value="">Kategoriler</option>${cats(type).map((c) => `<option value="${c.id}" ${F[k] === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : '');
 const search = (k) => `<input class="search" type="search" data-f="${k}" placeholder="Ara" aria-label="Ara" value="${esc(F[k])}">`;
 const hit = (q, ...v) => !q || v.some((x) => low(x).includes(low(q)));
 const catTag = (r) => (pending.has(r.id) ? '<span class="tag">Düzenleniyor</span>' : cat(r.category_id) ? `<span class="tag" ${r.ai ? 'title="Yapay zekâ seçti, düzenleyerek değiştirebilirsiniz"' : ''}>${r.ai ? ic('spark') : ''}${esc(cat(r.category_id))}</span>` : '');
 const canRec = () => S.ai && navigator.mediaDevices?.getUserMedia && window.MediaRecorder;
-const micBtn = () => (canRec() ? `<button type="button" class="btn mic" data-act="mic" aria-label="Sesle yaz" title="Sesle yaz">${ic('mic')}</button>` : '');
+const MIC = `${ic('mic')}<span class="ml">Anlat</span>`;
+const micBtn = () => (canRec() ? `<button type="button" class="btn mic" data-act="mic" aria-label="Sesle yaz" title="Sesle yaz">${MIC}</button>` : '');
+const grow = (t) => { if (t?.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 220) + 'px'; };
 // Tek satır hızlı giriş: Enter ile kaydeder, ayrıntı isteğe bağlı
-const quickLine = (st) => `<form class="card quick" data-line="${st}"><div class="inl"><input name="title" required maxlength="1500" autocomplete="off" enterkeyhint="done" placeholder="${st === 'bitti' ? 'Ne yaptın?' : 'Ne yapılacak?'}" aria-label="${st === 'bitti' ? 'Yaptığım iş' : 'Yapılacak iş'}">${micBtn()}<button type="button" class="btn" data-act="qmore" aria-expanded="false">Ayrıntı</button><button class="btn p">${ic('plus')}Ekle</button></div>
+const quickLine = (st) => `<form class="card quick" data-line="${st}"><div class="inl"><textarea class="line" rows="1" name="title" required maxlength="1500" autocomplete="off" enterkeyhint="done" placeholder="${st === 'bitti' ? 'Ne yaptın?' : 'Ne yapılacak?'}" aria-label="${st === 'bitti' ? 'Yaptığım iş' : 'Yapılacak iş'}"></textarea>${micBtn()}<button type="button" class="btn" data-act="qmore" aria-expanded="false">Ayrıntı</button><button class="btn p">${ic('plus')}Ekle</button></div>
   <div class="qd fgrid" hidden>${field({ k: 'description', l: 'Açıklama', t: 'area', w: 1 })}${st === 'bitti' ? field({ k: 'done_at', l: 'Ne zaman, boşsa şimdi', t: 'dt' }) : field({ k: 'due', l: 'Son tarih', t: 'date' })}${field(catF('tasks'))}</div></form>`;
 const eb = (act, id, l = 'Düzenle', icon = 'edit') => `<button class="ib s" data-act="${act}" data-id="${id}" aria-label="${l}" title="${l}">${ic(icon)}</button>`;
 
@@ -408,7 +410,7 @@ const PAGES = {
           <div class="prog"><i style="width:${its.length ? (n / its.length) * 100 : 0}%"></i></div>
           ${its.map((i) => {
             const c = chk(i.id, k);
-            return `<div class="row"><button class="ck" role="checkbox" aria-checked="${!!c}" data-act="check" data-id="${i.id}" data-k="${k}" aria-label="${esc(i.text)}">${ic('check')}</button><div class="t"><b>${esc(i.text)}</b>${c ? `<div class="meta"><span>${fd(c.checked_at)}, saat ${ft(c.checked_at)}</span></div>${c.note ? `<div class="desc">${esc(c.note)}</div>` : ''}` : ''}</div>${c ? `<button class="ib s" data-act="cnote" data-id="${i.id}" data-k="${k}" aria-label="Not" title="Not">${ic('note')}</button>` : ''}</div>`;
+            return `<div class="row"><button class="ck" role="checkbox" aria-checked="${!!c}" data-act="check" data-id="${i.id}" data-k="${k}" aria-label="${esc(i.text)}">${ic('check')}</button><div class="t">${c ? `<b>${esc(i.text)}</b>` : `<button class="ttl" data-act="check" data-id="${i.id}" data-k="${k}">${esc(i.text)}</button>`}${c ? `<div class="meta"><span>${fd(c.checked_at)}, saat ${ft(c.checked_at)}</span></div>${c.note ? `<div class="desc">${esc(c.note)}</div>` : ''}` : ''}</div>${c ? `<button class="ib s" data-act="cnote" data-id="${i.id}" data-k="${k}" aria-label="Not" title="Not">${ic('note')}</button>` : ''}</div>`;
           }).join('') || `<p class="mute small">${o < 0 ? 'Bu dönemde madde yoktu.' : 'Bu listede madde yok. "Listeleri düzenle" ile ekleyebilirsiniz.'}</p>`}</section>`;
       }).join('') || empty('Henüz liste yok', 'Haftalık veya aylık ilk listenizi oluşturun.', addBtn('list', 'Yeni liste')));
   },
@@ -504,7 +506,7 @@ function shell() {
     <nav aria-label="Menü">${NAV.map(([t, l]) => `<h3>${t}</h3>${l.map(link).join('')}`).join('')}</nav><div class="foot">${link(['ayarlar', 'Ayarlar', 'gear'])}</div></aside><div id="scrim" class="scrim" data-act="menu" hidden></div>
     <div class="main"><header class="top"><span class="m-brand">Panelim</span><span class="date">${new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', weekday: 'long' })}</span><button class="ib" data-act="theme" aria-label="${dark ? 'Açık' : 'Koyu'} tema" title="${dark ? 'Açık' : 'Koyu'} tema">${ic(dark ? 'sun' : 'moon')}</button></header>
     <main class="page" id="page"></main></div>
-    <nav class="bottom" aria-label="Alt menü">${bot('', 'Ana', 'home')}${bot('yapilacaklar', 'İşler', 'todo')}${bot('checklist', 'Checklist', 'list')}${bot('teklifler', 'Teklifler', 'folder')}<button data-act="menu">${ic('menu')}Menü</button></nav></div>`;
+    <nav class="bottom" aria-label="Alt menü">${bot('', 'Ana', 'home')}${bot('yapilanlar', 'Yaptığım', 'done')}${bot('yapilacaklar', 'Yapılacak', 'todo')}${bot('checklist', 'Checklist', 'list')}<button data-act="menu" class="${['', 'yapilanlar', 'yapilacaklar', 'checklist'].includes(page) ? '' : 'on'}">${ic('menu')}Menü</button></nav></div>`;
 }
 function render() {
   if (!S) return;
@@ -525,8 +527,10 @@ function render() {
     const f = $('form.quick');
     keep.v.forEach(([n, v]) => { if (f.elements[n]) f.elements[n].value = v; });
     if (keep.open) ACT.qmore();
+    grow(f.elements.title);
   }
   if (foc && $(foc)) { const x = $(foc); if (rep != null) x.value = rep; x.focus({ preventScroll: true }); if (sel) try { x.setSelectionRange(...sel); } catch { /* bazı alanlar desteklemez */ } }
+  document.querySelectorAll('#page .seg').forEach((g) => { const b = $('[aria-pressed=true]', g); if (b) g.scrollLeft = b.offsetLeft - (g.clientWidth - b.offsetWidth) / 2; });
   if (rec) drawMic();
   scrollTo(0, route === lastRoute ? y : 0);
   lastRoute = route;
@@ -558,25 +562,79 @@ const saveRep = async (id, text, marks) => {
   if (r) Object.assign(r, { text, marks: m }); else S.reports.push({ id, text, marks: m });
 };
 
-// ---------- Sesle yazma: en çok 60 saniye, kayıt saklanmaz ----------
+// ---------- Sesle yazma: en çok 3 dakika, kayıt saklanmaz ----------
 let rec = null;
 const drawMic = () => document.querySelectorAll('.mic').forEach((b) => {
   b.classList.toggle('rec', !!rec); b.disabled = !!rec?.wait;
-  b.innerHTML = rec?.wait ? 'Yazılıyor' : rec ? `${ic('stop')}${Math.floor(rec.sec / 60)}:${p2(rec.sec % 60)}` : ic('mic');
+  b.innerHTML = rec?.wait ? 'Çevriliyor' : rec ? `${ic('stop')}${Math.floor(rec.sec / 60)}:${p2(rec.sec % 60)}` : MIC;
   b.setAttribute('aria-label', rec ? 'Kaydı bitir' : 'Sesle yaz');
 });
-async function toWav64(blob) {
-  const AC = window.AudioContext || window.webkitAudioContext, ac = new AC();
-  let buf;
-  try { buf = await ac.decodeAudioData(await blob.arrayBuffer()); } finally { ac.close(); }
-  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buf.duration * 16000)), 16000), src = off.createBufferSource();
-  src.buffer = buf; src.connect(off.destination); src.start();
-  const f = (await off.startRendering()).getChannelData(0), v = new DataView(new ArrayBuffer(44 + f.length * 2));
+const REC_MAX = 180;
+function wav64(f) {
+  const v = new DataView(new ArrayBuffer(44 + f.length * 2));
   const w = (o, x) => [...x].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
   w(0, 'RIFF'); v.setUint32(4, 36 + f.length * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, f.length * 2, true);
   for (let i = 0; i < f.length; i++) { const x = Math.max(-1, Math.min(1, f[i])); v.setInt16(44 + i * 2, x < 0 ? x * 32768 : x * 32767, true); }
   return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(new Blob([v])); });
+}
+// Uzun kaydı en fazla 50 saniyelik parçalara, sözün en sessiz yerinden böler
+async function toParts(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext, ac = new AC();
+  let buf;
+  try { buf = await ac.decodeAudioData(await blob.arrayBuffer()); } finally { ac.close(); }
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buf.duration * 16000)), 16000), src = off.createBufferSource();
+  src.buffer = buf; src.connect(off.destination); src.start();
+  const f = (await off.startRendering()).getChannelData(0), R = 16000, out = [];
+  let a = 0;
+  while (f.length - a > 50 * R) {
+    let best = a + 50 * R, low1 = Infinity;
+    for (let i = a + 38 * R; i < a + 50 * R - 4800; i += 1600) {
+      let e = 0;
+      for (let j = i; j < i + 4800; j += 4) e += f[j] * f[j];
+      if (e < low1) { low1 = e; best = i + 2400; }
+    }
+    out.push(f.subarray(a, best)); a = best;
+  }
+  if (f.length - a > R / 2 || !out.length) out.push(f.subarray(a));
+  return out;
+}
+// Sesten ayrıştırılan işleri kaydetmeden önce gösterir
+function reviewItems(items, text) {
+  const td = isoDay(), rows = items.map((x) => ({ ...x, date: x.kind === 'yapildi' && (!x.date || x.date > td) ? td : x.date }));
+  const one = (x, n) => `<div class="rv" role="group" aria-label="${n + 1}. iş"><div class="rvh"><b>${n + 1}. iş</b><button type="button" class="ib s rvx" aria-label="Bu işi çıkar">${ic('trash')}</button></div><textarea name="t" rows="2" aria-label="İş" required>${esc(x.text)}</textarea>
+    <div class="rvb"><select name="k" aria-label="Tür"><option value="yapildi" ${x.kind === 'yapildi' ? 'selected' : ''}>Yaptım</option><option value="yapilacak" ${x.kind === 'yapilacak' ? 'selected' : ''}>Yapılacak</option></select><input type="date" name="d" value="${x.date}" aria-label="${x.kind === 'yapildi' ? 'Yapıldığı gün' : 'Son tarih'}"></div></div>`;
+  dlg.innerHTML = `<form><div class="dh"><h2></h2><button type="button" class="ib s" data-close aria-label="Kapat">${ic('x')}</button></div>
+    <div class="db"><div class="err" role="alert"></div>${rows.map(one).join('')}<details class="said"><summary>Söylediğiniz metin</summary><p>${esc(text)}</p></details></div>
+    <div class="df"><button type="button" class="btn" data-close>Vazgeç</button><button class="btn p"></button></div></form>`;
+  const el = $('form', dlg), all = () => [...el.querySelectorAll('.rv')], sub = $('.btn.p', el);
+  const count = () => { const n = all().length; $('h2', el).textContent = n > 1 ? `${n} iş ayrıldı` : 'Kaydı kontrol edin'; sub.textContent = n > 1 ? `${n} işi ekle` : 'Ekle'; all().forEach((f, i) => { $('.rvh b', f).textContent = n > 1 ? `${i + 1}. iş` : 'İş'; }); };
+  el.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => dlg.close(); });
+  el.querySelectorAll('.rvx').forEach((b) => { b.onclick = () => { b.closest('.rv').remove(); if (all().length) count(); else dlg.close(); }; });
+  el.querySelectorAll('textarea').forEach((t) => { t.oninput = () => grow(t); });
+  el.onsubmit = async (e) => {
+    e.preventDefault();
+    if (sub.disabled) return;
+    sub.disabled = true; $('.err', el).textContent = '';
+    const ids = []; let n = 0;
+    try {
+      for (const f of all()) {
+        const title = $('[name=t]', f).value.trim(), k = $('[name=k]', f).value, d = $('[name=d]', f).value;
+        if (!title) throw new Error('Boş bırakılan iş var. Yazın veya çıkarın.');
+        if (k === 'yapildi' && d > td) throw new Error('Yapılan işin tarihi gelecekte olamaz.');
+        const at = new Date();
+        if (d && d !== td) { const x = asDate(d); at.setFullYear(x.getFullYear(), x.getMonth(), x.getDate()); }
+        const r = await api('t/tasks', 'POST', { title, priority: 'normal', ...(k === 'yapildi' ? { status: 'bitti', done_at: at.toISOString() } : { status: 'yapilacak', due: d }) });
+        // Yarıda hata olursa eklenenler ikinci denemede tekrar eklenmesin
+        ids.push(r.id); n++; f.remove();
+      }
+      dlg.close(); toast(n > 1 ? `${n} iş eklendi` : 'Eklendi');
+    } catch (x) { count(); $('.err', el).textContent = x.message; $('.err', el).scrollIntoView({ block: 'nearest' }); sub.disabled = false; }
+    if (ids.length) { await run(refresh); for (const id of ids) await aiCat('tasks', id); }
+  };
+  count();
+  if (!dlg.open) dlg.showModal();
+  el.querySelectorAll('textarea').forEach(grow);
 }
 async function startRec() {
   let st;
@@ -593,17 +651,28 @@ async function startRec() {
     if (me.drop) return;
     try {
       if (me.sec < 1) throw new Error('Kayıt çok kısa oldu. Konuşup bitince düğmeye yeniden basın.');
-      let a;
-      try { a = await toWav64(new Blob(parts, { type: mr.mimeType })); } catch { throw new Error('Ses kaydı okunamadı. Tekrar deneyin.'); }
-      const { text } = await api('ai/speech', 'POST', new Blob([a], { type: 'text/plain' }));
-      if (me.drop) return;
+      let ps;
+      try { ps = await toParts(new Blob(parts, { type: mr.mimeType })); } catch { throw new Error('Ses kaydı okunamadı. Tekrar deneyin.'); }
+      const said = [];
+      for (const x of ps) {
+        const { text } = await api('ai/speech', 'POST', new Blob([await wav64(x)], { type: 'text/plain' }));
+        if (me.drop) return;
+        if (text) said.push(text);
+      }
+      const text = said.join(' ');
       if (!text) throw new Error('Konuşma algılanamadı. Tekrar deneyin.');
-      const i = $('form.quick [name=title]');
-      if (i) { i.value = (i.value.trim() + ' ' + text).trim(); i.focus({ preventScroll: true }); toast('Kontrol edip Ekle düğmesine basın'); }
+      const i = $('form.quick [name=title]'), line = i?.closest('form').dataset.line;
+      const put = () => { i.value = (i.value.trim() + ' ' + text).trim(); grow(i); toast('Kontrol edip gönderin'); };
+      if (!i) return;
+      if (!line) { put(); return; }
+      let items = null;
+      try { ({ items } = await api('ai/split', 'POST', { text, today: isoDay(), kind: line === 'bitti' ? 'yapildi' : 'yapilacak' })); } catch { /* ayrılamazsa söylenen metin kaybolmaz */ }
+      if (me.drop) return;
+      if (items) reviewItems(items, text); else put();
     } catch (e) { if (!me.drop) toast(e.message, true); } finally { if (rec === me) rec = null; drawMic(); }
   };
   rec = me; mr.start();
-  me.t = setInterval(() => { me.sec++; if (me.sec >= 60) me.stop(); else drawMic(); }, 1000);
+  me.t = setInterval(() => { me.sec++; if (me.sec >= REC_MAX) me.stop(); else drawMic(); }, 1000);
   drawMic();
 }
 const ACT = {
@@ -638,7 +707,11 @@ const ACT = {
   filter: (d) => { F[d.k] = d.v; resetPages(); render(); },
   task: (d) => FORMS.task(d.id), proc: (d) => FORMS.proc(d.id), order: (d) => FORMS.order(d.id), folder: (d) => FORMS.folder(d.id),
   offer: (d) => FORMS.offer(d.id, d.fid), list: (d) => FORMS.list(d.id), item: (d) => FORMS.item(d.id), cat: (d) => FORMS.cat(d.id), report: reportForm,
-  toggle: (d) => run(async () => {
+  toggle: (d) => {
+    if (find('tasks', d.id).status === 'bitti') confirmBox('Bu iş yapılacaklara dönsün mü?', 'İşin tamamlanma tarihi silinir.', () => ACT.flip(d), 'Geri al');
+    else ACT.flip(d);
+  },
+  flip: (d) => run(async () => {
     const t = find('tasks', d.id), fin = t.status !== 'bitti';
     await api('t/tasks/' + t.id, 'PUT', { status: fin ? 'bitti' : 'yapilacak', done_at: fin ? new Date().toISOString() : null });
     await refresh(); toast(fin ? 'Yaptığım İşler listesine taşındı' : 'Yapılacaklara geri alındı');
@@ -695,7 +768,12 @@ document.addEventListener('click', (e) => {
   if (b) { ACT[b.dataset.act](b.dataset); return; }
   if (e.target.closest('.side a')) { $('#side').classList.remove('open'); $('#scrim').hidden = true; }
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches?.('textarea.line')) { e.preventDefault(); e.target.form.requestSubmit(); }
+  if (e.key === 'Escape' && $('#side')?.classList.contains('open')) ACT.menu();
+});
 document.addEventListener('input', (e) => {
+  if (e.target.matches('textarea.line')) grow(e.target);
   const k = e.target.dataset?.f;
   if (k) { F[k] = e.target.value; resetPages(); $('#list').innerHTML = PAGES[page].list(); }
 });
@@ -739,7 +817,7 @@ document.addEventListener('submit', (e) => {
   const st = e.target.dataset.line;
   if (st) {
     e.preventDefault();
-    const f = e.target, el = f.elements, title = el.title.value.trim();
+    const f = e.target, el = f.elements, title = el.title.value.replace(/\s+/g, ' ').trim();
     if (!title || f.dataset.busy) return;
     f.dataset.busy = 1;
     const cid = el.category_id.value;

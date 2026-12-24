@@ -1,5 +1,5 @@
 // Panelim - Cloudflare Worker API (D1: veriler, KV: dosyalar, Workers AI: kategori ve özet)
-import { classify, range, speech, summary } from './ai.js';
+import { classify, range, speech, split, summary } from './ai.js';
 
 const TABLES = {
   categories: ['type', 'name', 'sort'],
@@ -302,6 +302,12 @@ async function handle(req, env) {
     }
     const b = await body();
     if (p[1] === 'entry') return json(await processEntry(env, b.table, String(b.id), b.fix === true));
+    if (p[1] === 'split') {
+      const text = String(b.text || '').trim().slice(0, 6000);
+      if (!text) throw new Fail(400, 'Metin boş.');
+      const today = /^\d{4}-\d{2}-\d{2}$/.test(b.today) ? b.today : now().slice(0, 10);
+      return json({ items: await aiCall(() => split(env, text, today, b.kind === 'yapilacak' ? 'yapilacak' : 'yapildi')) });
+    }
     if (p[1] === 'range') {
       const r = await aiCall(() => range(env, String(b.q || '').slice(0, 300), /^\d{4}-\d{2}-\d{2}$/.test(b.today) ? b.today : now().slice(0, 10)));
       if (!r) throw new Fail(422, 'Tarih aralığını anlayamadım. "Aralık ayında" veya "geçen hafta" gibi yazın.');
