@@ -1,5 +1,5 @@
 // Panelim - Cloudflare Worker API (D1: veriler, KV: dosyalar, Workers AI: kategori ve özet)
-import { analyzeAll, analyzeDoc, classify, range, readFiles, section, speech, split, summary } from './ai.js';
+import { analyzeAll, analyzeDoc, classify, range, readFiles, section, speech, split, steps, summary } from './ai.js';
 
 const TABLES = {
   categories: ['type', 'name', 'sort'],
@@ -8,6 +8,9 @@ const TABLES = {
   cl_items: ['list_id', 'text', 'sort'],
   procedures: ['name', 'code', 'description', 'category_id', 'period_months', 'link', 'ai', 'kind', 'scope', 'published', 'revised', 'rev', 'retention'],
   evidence: ['procedure_id', 'title', 'date', 'note'],
+  programs: ['name', 'vendor', 'url', 'account', 'secret_place', 'license', 'seats', 'expires', 'owner', 'support', 'note', 'flows'],
+  firms: ['name', 'contact', 'phone', 'email', 'note'],
+  firm_docs: ['firm_id', 'title', 'kind', 'date', 'valid_until', 'note'],
   drafts: ['name', 'kind', 'notes', 'sections', 'status', 'procedure_id'],
   procedure_checks: ['procedure_id', 'note'],
   orders: ['product', 'quantity', 'supplier', 'amount', 'currency', 'category_id', 'order_date', 'status', 'reason', 'note', 'folder_id', 'ai'],
@@ -16,11 +19,11 @@ const TABLES = {
 };
 const REQUIRED = {
   categories: 'name', tasks: 'title', cl_lists: 'name', cl_items: 'text', procedures: 'name',
-  procedure_checks: 'procedure_id', drafts: 'name', evidence: 'title', orders: 'product', folders: 'name', offers: 'company',
+  procedure_checks: 'procedure_id', drafts: 'name', evidence: 'title', programs: 'name', firms: 'name', firm_docs: 'title', orders: 'product', folders: 'name', offers: 'company',
 };
 // Geçmiş raporlar bozulmasın diye silinmez, arşivlenir
 const SOFT = new Set(['cl_lists', 'cl_items']);
-const FILE_OWNERS = { evidence: 1, tasks: 1, procedures: 1, orders: 1, folders: 1, offers: 1 };
+const FILE_OWNERS = { programs: 1, firm_docs: 1, evidence: 1, tasks: 1, procedures: 1, orders: 1, folders: 1, offers: 1 };
 const MAX_FILE = 20 * 1024 * 1024;
 const SESSION_DAYS = 90;
 
@@ -70,8 +73,11 @@ const MIGRATIONS = {
     `CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, name TEXT, kind TEXT, notes TEXT, sections TEXT, status TEXT, procedure_id TEXT, created_at TEXT)`),
   5: [`CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, procedure_id TEXT, title TEXT, date TEXT, note TEXT, created_at TEXT)`,
     `CREATE TABLE IF NOT EXISTS analyses (id TEXT PRIMARY KEY, data TEXT, updated_at TEXT)`],
+  6: [`CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, name TEXT, vendor TEXT, url TEXT, account TEXT, secret_place TEXT, license TEXT, seats TEXT, expires TEXT, owner TEXT, support TEXT, note TEXT, flows TEXT, created_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS firms (id TEXT PRIMARY KEY, name TEXT, contact TEXT, phone TEXT, email TEXT, note TEXT, created_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS firm_docs (id TEXT PRIMARY KEY, firm_id TEXT, title TEXT, kind TEXT, date TEXT, valid_until TEXT, note TEXT, created_at TEXT)`],
 };
-const VERSION = 5;
+const VERSION = 6;
 async function migrate(db, from) {
   for (let v = from + 1; v <= VERSION; v++) {
     for (const q of MIGRATIONS[v]) {
@@ -153,8 +159,8 @@ function clean(table, body, partial) {
     if (!(c in body)) continue;
     let v = body[c];
     if (typeof v === 'boolean') v = v ? 1 : 0;
-    if (typeof v === 'string') v = c === 'sections' ? v : v.trim().slice(0, 20000);
-    if (c === 'sections' && v && v.length > 500000) throw new Fail(413, 'Doküman çok uzun.');
+    if (typeof v === 'string') v = c === 'sections' || c === 'flows' ? v : v.trim().slice(0, 20000);
+    if ((c === 'sections' || c === 'flows') && v && v.length > 500000) throw new Fail(413, 'Doküman çok uzun.');
     if (v === '' || v === undefined) v = null;
     if (v !== null && typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) throw new Fail(400, 'Geçersiz veri.');
     out[c] = v;
@@ -187,6 +193,10 @@ async function removeRow(env, table, id) {
       db.prepare(`DELETE FROM offers WHERE folder_id=?`).bind(id),
       db.prepare(`UPDATE orders SET folder_id=NULL WHERE folder_id=?`).bind(id),
     ]);
+  }
+  if (table === 'firms') {
+    await removeFiles(env, `owner='firm_docs' AND owner_id IN (SELECT id FROM firm_docs WHERE firm_id=?)`, id);
+    await db.prepare(`DELETE FROM firm_docs WHERE firm_id=?`).bind(id).run();
   }
   if (table === 'procedures') {
     await removeFiles(env, `owner='evidence' AND owner_id IN (SELECT id FROM evidence WHERE procedure_id=?)`, id);
@@ -360,6 +370,11 @@ async function handle(req, env) {
     if (p[1] === 'analyze') {
       const today = /^\d{4}-\d{2}-\d{2}$/.test(b.today) ? b.today : now().slice(0, 10);
       return json(await (b.id ? analyzeOne(env, String(b.id), today) : analyzeEvery(env, today)));
+    }
+    if (p[1] === 'steps') {
+      const text = String(b.text || '').trim().slice(0, 8000);
+      if (!text) throw new Fail(400, 'Önce işin nasıl yapıldığını yazın.');
+      return json({ steps: await aiCall(() => steps(env, { name: String(b.name || '').slice(0, 200), title: String(b.title || '').slice(0, 200), text })) });
     }
     if (p[1] === 'section') {
       const cutS = (v, n) => String(v || '').slice(0, n);

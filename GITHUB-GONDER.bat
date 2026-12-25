@@ -19,11 +19,18 @@ goto copy
 :newrepo
 git -C "%WORK%" symbolic-ref HEAD refs/heads/main
 :copy
-robocopy "%CD%" "%WORK%" /MIR /XD .git node_modules .node .wrangler /XF wrangler.yayin.json .yayin-sonuc.ndjson /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%CD%" "%WORK%" /MIR /XD .git node_modules .node .wrangler /XF wrangler.yayin.json .yayin-sonuc.ndjson temel-surum.txt /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto fail
 git -C "%WORK%" add -A
 git -C "%WORK%" diff --cached --quiet
 if not errorlevel 1 goto same
+if not exist "%CD%\temel-surum.txt" goto commit
+set /p BASE=<"%CD%\temel-surum.txt"
+git -C "%WORK%" rev-parse HEAD > "%WORK%.head"
+set /p HEADNOW=<"%WORK%.head"
+del "%WORK%.head"
+if not "%BASE%"=="%HEADNOW%" goto newer
+:commit
 git -C "%WORK%" -c user.name="masalllardiyari-dev" -c user.email="masalllardiyari-dev@users.noreply.github.com" commit -q -m "Panel guncellemesi"
 if errorlevel 1 goto fail
 git -C "%WORK%" push origin main
@@ -34,6 +41,11 @@ goto end
 
 :same
 echo Gonderilecek degisiklik yok, GitHub zaten guncel.
+goto end
+
+:newer
+echo DUR: GitHub'daki kod bu paketten sonra baska bir yerden degistirilmis.
+echo Uzerine yazmamak icin gonderilmedi. Claude'a "GitHub'daki guncel hali al" deyin.
 goto end
 
 :nogit
