@@ -3,7 +3,7 @@
 Kişisel iş takip paneli. Kullanıcı Türkçe konuşur, teknik ayrıntı istemez. Yanıtlar kısa ve Türkçe olsun.
 
 ## Güncelleme akışı
-1. İsteneni yap, `test/calistir.sh` ve `test/calistir.sh prosedur`, `test/calistir.sh kanit`, `test/calistir.sh firma` ile dene, telefon ekran görüntülerine bak.
+1. İsteneni yap, `test/calistir.sh` ve `test/calistir.sh prosedur`, `test/calistir.sh kanit`, `test/calistir.sh firma`, `test/calistir.sh bildirim`, `test/calistir.sh arama` ile dene, telefon ekran görüntülerine bak.
 2. Kullanıcıya ne değiştiğini kısaca anlat, gerekiyorsa ekran görüntüsü göster ve "Yayınlayayım mı?" diye sor.
 3. Kullanıcı bu soruya "onayla" veya "evet" deyince değişikliği doğrudan `main` dalına gönder. PR açma.
    Onay yalnızca o değişiklik içindir, sonraki değişiklikte yeniden sor.
@@ -15,6 +15,8 @@ Kişisel iş takip paneli. Kullanıcı Türkçe konuşur, teknik ayrıntı istem
 - `evidence` tablosu dokümana bağlı kanıtlar, `analyses` tablosu son analiz sonucudur (`genel` = tüm başlıklar). Kanıt gösterilemeyen gereklilik kodda "eksik" sayılır.
 - `programs.flows` iş akışlarını JSON olarak tutar: `[{h, s:[adım]}]`. Panel şifre kasası değildir, şifre alanı ekleme; `noSecret` açık şifreyi reddeder.
 - `firms` ve `firm_docs`: firma belgeleri. Teklif ve siparişler firma adına göre eşleşip aynı sayfada görünür.
+- Bildirim: `src/push.js` (Web Push), `src/remind.js` (ne hatırlatılacağı). `scheduled` her dakika çalışır: `tasks.remind_at` zamanı gelen iş hemen (bir kez, `reminded`), günlük özet `push_last` ile günde bir kez gider. `public/when.js` yazıdan saat bulur. `vapid` anahtarı `meta` içindedir; değişirse tüm cihazların bildirimi yeniden açması gerekir, silme.
+- Gelişmiş arama: `public/search.js` ekranda ve sunucuda ortak arama kuralı. `file_texts` dosyalardan okunan yazıları tutar, yalnızca `scan` ayarı açıksa dolar, kapatılınca silinir. Görseller cihazda küçültülüp gönderilir, diğer dosyaları `scanNext` okur (dakikada bir de arka planda).
 - Ekran, sunucudan gelmeyen tabloları boş sayar (`NEED`). Yeni tablo eklenince bu listeye de ekle.
 - `public/docs.js`: doküman listesi okuma, dosya adından doküman bulma, Word üretimi.
 - `test/`: sahte yapay zekâyla telefon testi, yayına girmez.

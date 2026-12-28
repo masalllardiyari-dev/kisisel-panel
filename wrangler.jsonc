@@ -4,6 +4,8 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
+  // Günlük hatırlatma: her dakika bakılır; saati gelen hatırlatma hemen, günlük özet günde bir kez gider.
+  "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true },
   "assets": {
     "directory": "./public",

@@ -52,5 +52,5 @@
     for (let s = start(type, from); s <= to; s = shift(type, s, 1)) out.push(s);
     return out;
   }
-  window.Period = { NAMES, start, shift, key, label, range };
+  globalThis.Period = { NAMES, start, shift, key, label, range };
 })();

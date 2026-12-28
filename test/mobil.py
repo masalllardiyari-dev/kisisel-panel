@@ -40,7 +40,7 @@ with sync_playwright() as p:
     g.tap('.quick .mic'); g.wait_for_timeout(2300); shot('kayit'); g.tap('.quick .mic'); g.wait_for_selector('.rv'); g.wait_for_timeout(300); shot('ayristir'); aud('ayristir'); print('baslik',g.inner_text('dialog h2'),'|',g.inner_text('dialog .btn.p'))
     N=lambda: c.request.get(U+'api/all').json()['tasks']
     n0=len(N()); g.fill('.rv >> nth=0 >> textarea','LED ekran kablosu yenilendi'); g.tap('dialog .btn.p'); g.wait_for_function if 0 else g.wait_for_timeout(3000)
-    T=N(); print('eklenen',len(T)-n0,[(x['title'][:40],x['status'],(x['done_at'] or '')[:10],x['due'],bool(x['category_id'])) for x in T[n0:]]); shot('eklendi')
+    T=N(); print('eklenen',len(T)-n0,[(x['title'][:40],x['status'],(x['done_at'] or '')[:10],x['due'],x['remind_at'],bool(x['category_id'])) for x in T[n0:]]); shot('eklendi')
     # cikar + iptal + bos
     g.tap('.quick .mic'); g.wait_for_timeout(1500); g.tap('.quick .mic'); g.wait_for_selector('.rv'); g.tap('.rvx >> nth=0'); g.tap('.rvx >> nth=0'); print('kalan',g.inner_text('dialog h2')); g.fill('.rv textarea','  '); g.tap('dialog .btn.p'); g.wait_for_timeout(200); print('bos:',g.inner_text('dialog .err')); g.tap('dialog [data-close]'); print('degismedi',len(N())==len(T))
     # kural: otomatik ayrilmayan metin elle bolunur ve birlestirilir

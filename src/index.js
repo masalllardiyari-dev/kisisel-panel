@@ -1,9 +1,12 @@
 // Panelim - Cloudflare Worker API (D1: veriler, KV: dosyalar, Workers AI: kategori ve özet)
-import { analyzeAll, analyzeDoc, classify, range, readFiles, section, speech, split, steps, summary } from './ai.js';
+import '../public/search.js';
+import { analyzeAll, analyzeDoc, answer, readImage, terms, classify, range, readFiles, section, speech, split, steps, summary } from './ai.js';
+import { newVapid, send, validSub } from './push.js';
+import { build, trNow } from './remind.js';
 
 const TABLES = {
   categories: ['type', 'name', 'sort'],
-  tasks: ['title', 'description', 'category_id', 'priority', 'status', 'due', 'done_at', 'ai', 'raw'],
+  tasks: ['title', 'description', 'category_id', 'priority', 'status', 'due', 'done_at', 'ai', 'raw', 'remind_at'],
   cl_lists: ['name', 'description', 'period', 'sort'],
   cl_items: ['list_id', 'text', 'sort'],
   procedures: ['name', 'code', 'description', 'category_id', 'period_months', 'link', 'ai', 'kind', 'scope', 'published', 'revised', 'rev', 'retention'],
@@ -76,8 +79,12 @@ const MIGRATIONS = {
   6: [`CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, name TEXT, vendor TEXT, url TEXT, account TEXT, secret_place TEXT, license TEXT, seats TEXT, expires TEXT, owner TEXT, support TEXT, note TEXT, flows TEXT, created_at TEXT)`,
     `CREATE TABLE IF NOT EXISTS firms (id TEXT PRIMARY KEY, name TEXT, contact TEXT, phone TEXT, email TEXT, note TEXT, created_at TEXT)`,
     `CREATE TABLE IF NOT EXISTS firm_docs (id TEXT PRIMARY KEY, firm_id TEXT, title TEXT, kind TEXT, date TEXT, valid_until TEXT, note TEXT, created_at TEXT)`],
+  7: [`CREATE TABLE IF NOT EXISTS push_subs (id TEXT PRIMARY KEY, endpoint TEXT, p256dh TEXT, auth TEXT, created_at TEXT)`],
+  8: [`ALTER TABLE tasks ADD COLUMN remind_at TEXT`, `ALTER TABLE tasks ADD COLUMN reminded INTEGER DEFAULT 0`,
+    `CREATE INDEX IF NOT EXISTS tasks_remind ON tasks (remind_at) WHERE reminded=0 AND remind_at IS NOT NULL`],
+  9: [`CREATE TABLE IF NOT EXISTS file_texts (file_id TEXT PRIMARY KEY, status TEXT, tries INTEGER DEFAULT 0, text TEXT, norm TEXT, updated_at TEXT)`],
 };
-const VERSION = 6;
+const VERSION = 9;
 async function migrate(db, from) {
   for (let v = from + 1; v <= VERSION; v++) {
     for (const q of MIGRATIONS[v]) {
@@ -162,6 +169,11 @@ function clean(table, body, partial) {
     if (typeof v === 'string') v = c === 'sections' || c === 'flows' ? v : v.trim().slice(0, 20000);
     if ((c === 'sections' || c === 'flows') && v && v.length > 500000) throw new Fail(413, 'Doküman çok uzun.');
     if (v === '' || v === undefined) v = null;
+    if (c === 'remind_at' && v !== null) {
+      const x = Date.parse(v);
+      if (Number.isNaN(x)) throw new Fail(400, 'Geçersiz hatırlatma zamanı.');
+      v = new Date(x).toISOString();
+    }
     if (v !== null && typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) throw new Fail(400, 'Geçersiz veri.');
     out[c] = v;
   }
@@ -173,7 +185,7 @@ function clean(table, body, partial) {
 async function removeFiles(env, where, ...args) {
   const { results } = await env.DB.prepare(`SELECT id FROM files WHERE ${where}`).bind(...args).all();
   for (const f of results) {
-    await env.DB.prepare(`DELETE FROM files WHERE id=?`).bind(f.id).run();
+    await env.DB.batch([env.DB.prepare(`DELETE FROM files WHERE id=?`).bind(f.id), env.DB.prepare(`DELETE FROM file_texts WHERE file_id=?`).bind(f.id)]);
     await env.FILES.delete(f.id);
   }
 }
@@ -280,6 +292,105 @@ async function analyzeEvery(env, today) {
   return saveAnalysis(db, 'genel', { items });
 }
 
+// ---------- Dosya içeriği tarama ----------
+const TEXTY = /\.(txt|csv|tsv|md|log)$/i, IMAGE = /\.(jpe?g|png|webp|gif|heic|heif|bmp|tiff?)$/i;
+const isImage = (f) => /^image\//.test(f.mime || '') || IMAGE.test(f.name);
+async function saveText(db, id, raw) {
+  const text = String(raw || '').normalize('NFC').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 150000), status = text.length > 10 ? 'ok' : 'empty';
+  // Dosya bu arada silindiyse metni de saklama
+  await db.prepare(`INSERT OR REPLACE INTO file_texts (file_id,status,tries,text,norm,updated_at) SELECT ?1,?2,1,?3,?4,?5 WHERE EXISTS (SELECT 1 FROM files WHERE id=?1)`)
+    .bind(id, status, status === 'ok' ? text : null, status === 'ok' ? Search.fold(text) : null, now()).run();
+  return status;
+}
+const markText = (db, id, status) => db.prepare(`INSERT INTO file_texts (file_id,status,tries,updated_at) VALUES (?1,?2,1,?3) ON CONFLICT(file_id) DO UPDATE SET status=?2, tries=tries+1, updated_at=?3`).bind(id, status, now()).run();
+// Sıradaki bir dosyayı okur; görseller telefonda küçültülüp ayrıca gönderilir
+async function scanNext(env) {
+  const db = env.DB;
+  const { results } = await db.prepare(`SELECT f.* FROM files f LEFT JOIN file_texts t ON t.file_id=f.id WHERE t.file_id IS NULL OR (t.status='fail' AND t.tries<3 AND t.updated_at<?) ORDER BY f.created_at DESC LIMIT 200`).bind(new Date(Date.now() - 36e5).toISOString()).all();
+  const f = results.find((x) => !isImage(x));
+  if (!f) return null;
+  if (!(READABLE.test(f.name) || TEXTY.test(f.name)) || f.size > 12e6) { await markText(db, f.id, 'skip'); return { id: f.id, status: 'skip' }; }
+  const data = await env.FILES.get(f.id, 'arrayBuffer');
+  if (!data) { await markText(db, f.id, 'fail'); return { id: f.id, status: 'fail' }; }
+  if (TEXTY.test(f.name)) return { id: f.id, status: await saveText(db, f.id, new TextDecoder().decode(data)) };
+  let res;
+  try { const x = await env.AI.toMarkdown({ name: f.name, blob: new Blob([data], { type: f.mime }) }); res = Array.isArray(x) ? x[0] : x; } catch (e) { console.error('tarama', e?.message); }
+  if (!res || res.format === 'error') { await markText(db, f.id, 'fail'); return { id: f.id, status: 'fail' }; }
+  // Dönüştürücünün eklediği belge bilgileri aramayı kirletmesin
+  return { id: f.id, status: await saveText(db, f.id, String(res.data || '').replace(/^#\s*[^\n]*\.(pdf|docx|xlsx)\s*\n/i, '').replace(/##\s*Metadata[\s\S]*?(?=\n##\s|$)/i, '').replace(/^#+\s*(Contents|Page \d+)\s*$/gim, '')) };
+}
+async function searchFiles(db, b) {
+  const list = (Array.isArray(b.terms) ? b.terms : []).flatMap((t) => Search.tokens(t)).filter((x, i, a) => a.indexOf(x) === i).slice(0, 8);
+  if (!list.length) return [];
+  const args = [], hit = list.map((t) => `(CASE WHEN ${Search.variants(t).map((v) => { args.push(v); return `instr(t.norm,?${args.length})>0`; }).join(' OR ')} THEN 1 ELSE 0 END)`);
+  const need = b.any ? 1 : list.length;
+  const { results } = await db.prepare(`SELECT * FROM (SELECT t.file_id, t.text, t.norm, ${hit.join('+')} AS n FROM file_texts t WHERE t.status='ok') WHERE n>=${need} ORDER BY n DESC LIMIT 30`).bind(...args).all();
+  return results.map((x) => ({ id: x.file_id, n: x.n, text: Search.snippet(x.text, x.norm, list, b.wide ? 1300 : 220) }));
+}
+
+// ---------- Bildirimler ----------
+const setMeta = (db, k, v) => db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES (?,?)`).bind(k, String(v)).run();
+async function vapid(db) {
+  let v = await getMeta(db, 'vapid');
+  if (!v) {
+    // Aynı anda iki istek gelirse ilk yazılan anahtar geçerlidir
+    await db.prepare(`INSERT OR IGNORE INTO meta (k,v) VALUES ('vapid',?)`).bind(JSON.stringify(await newVapid())).run();
+    v = await getMeta(db, 'vapid');
+  }
+  return JSON.parse(v);
+}
+const pushSettings = async (db) => ({ hour: Number((await getMeta(db, 'push_hour')) ?? 16), weekend: (await getMeta(db, 'push_weekend')) === '1' });
+async function pushAll(db, data, only, urgent) {
+  const { results } = await db.prepare(only ? `SELECT * FROM push_subs WHERE id=?` : `SELECT * FROM push_subs ORDER BY created_at DESC LIMIT 20`).bind(...(only ? [only] : [])).all();
+  if (!results.length) return { ok: 0, fail: 0 };
+  const v = await vapid(db), origin = await getMeta(db, 'push_origin'), c = { ok: 0, fail: 0 };
+  for (const x of results) {
+    const r = await send(x, data, v, origin, urgent).catch((e) => { console.error('bildirim', e?.message); return 'fail'; });
+    if (r === 'ok') c.ok++; else { c.fail++; if (r === 'gone') await db.prepare(`DELETE FROM push_subs WHERE id=?`).bind(x.id).run(); }
+  }
+  return c;
+}
+// Saati gelen hatırlatmalar: her biri bir kez, dakikasında gönderilir
+async function remindTimed(env, ms) {
+  const db = env.DB;
+  await init(db);
+  const at = new Date(ms).toISOString(), old = new Date(ms - 6 * 36e5).toISOString();
+  const { results } = await db.prepare(`SELECT id, title, remind_at FROM tasks WHERE reminded=0 AND remind_at IS NOT NULL AND remind_at<=? AND status<>'bitti' ORDER BY remind_at LIMIT 8`).bind(at).all();
+  const out = [];
+  for (const x of results) {
+    if (!(await db.prepare(`UPDATE tasks SET reminded=1 WHERE id=? AND reminded=0 AND remind_at=?`).bind(x.id, x.remind_at).run()).meta.changes) continue;
+    // Altı saatten eskisi artık gönderilmez (ör. bildirimler o sırada kapalıydı)
+    if (x.remind_at < old) { out.push('eski'); continue; }
+    const c = await pushAll(db, { title: 'Hatırlatma', body: x.title.slice(0, 300), tag: 'is-' + x.id, url: '/#/yapilacaklar' }, null, true);
+    if (!c.ok) await db.prepare(`UPDATE tasks SET reminded=0 WHERE id=? AND remind_at=?`).bind(x.id, x.remind_at).run(); // sonraki dakikada yeniden dene
+    out.push(c.ok ? 'gönderildi' : 'gönderilemedi');
+  }
+  return out;
+}
+async function remind(env, ms) {
+  const db = env.DB;
+  await init(db);
+  if (!(await db.prepare(`SELECT id FROM push_subs LIMIT 1`).first())) return 'cihaz yok';
+  const set = await pushSettings(db), t = trNow(ms), wd = t.date.getDay();
+  // Saat kaçırılırsa üç saat içinde telafi edilir
+  if (t.hour < set.hour || t.hour > set.hour + 3) return 'saati değil';
+  if (!set.weekend && (wd === 0 || wd === 6)) return 'hafta sonu';
+  await db.prepare(`INSERT OR IGNORE INTO meta (k,v) VALUES ('push_last','')`).run();
+  if (!(await db.prepare(`UPDATE meta SET v=?1 WHERE k='push_last' AND v<>?1`).bind(t.day).run()).meta.changes) return 'bugün bakıldı';
+  const q = (sql, ...a) => db.prepare(sql).bind(...a), since = new Date(ms - 36 * 36e5).toISOString();
+  const r = (await db.batch([
+    q(`SELECT status, due FROM tasks WHERE status<>'bitti' AND due IS NOT NULL`), q(`SELECT id, period FROM cl_lists WHERE deleted_at IS NULL`), q(`SELECT id, list_id FROM cl_items WHERE deleted_at IS NULL`),
+    q(`SELECT item_id, period_key FROM cl_checks WHERE checked_at > ?`, new Date(ms - 400 * 864e5).toISOString()),
+    q(`SELECT period_months, (SELECT MAX(created_at) FROM procedure_checks c WHERE c.procedure_id=p.id) AS last FROM procedures p WHERE period_months IS NOT NULL`),
+    q(`SELECT name || ' lisansı' AS n, expires AS d FROM programs WHERE expires IS NOT NULL UNION ALL SELECT COALESCE(f.name || ', ','') || x.title, x.valid_until FROM firm_docs x LEFT JOIN firms f ON f.id=x.firm_id WHERE x.valid_until IS NOT NULL`),
+    q(`SELECT done_at AS d FROM tasks WHERE status='bitti' AND done_at > ?1 UNION ALL SELECT checked_at FROM cl_checks WHERE checked_at > ?1 UNION ALL SELECT created_at FROM procedure_checks WHERE created_at > ?1 UNION ALL SELECT created_at FROM evidence WHERE created_at > ?1`, since),
+  ])).map((x) => x.results);
+  const lines = build({ tasks: r[0], lists: r[1], items: r[2], checks: r[3], procs: r[4], ends: r[5], active: r[6].map((x) => x.d) }, t, set.weekend);
+  if (!lines.length) return 'hatırlatacak şey yok';
+  const c = await pushAll(db, { title: 'Bugünün hatırlatmaları', body: lines.join('\n') });
+  return `gönderildi ${c.ok}/${c.ok + c.fail}: ${lines.join(' | ')}`;
+}
+
 async function handle(req, env) {
   const url = new URL(req.url);
   const p = url.pathname.replace(/^\/api\/?/, '').split('/');
@@ -329,6 +440,7 @@ async function handle(req, env) {
       db.prepare(`UPDATE meta SET v=? WHERE k='key'`).bind(await sha('panel:' + b.newKey)),
       db.prepare(`UPDATE meta SET v=? WHERE k='salt'`).bind(b.newSalt),
       db.prepare(`DELETE FROM sessions`),
+      db.prepare(`DELETE FROM push_subs`),
     ]);
     return json({ ok: true }, 200, await newSession(db));
   }
@@ -337,6 +449,51 @@ async function handle(req, env) {
     return json({ ok: true });
   }
 
+  if (p[0] === 'search' && m === 'POST') return json({ files: await searchFiles(db, await body()) });
+  if (p[0] === 'scan' && m === 'POST') {
+    if (p[1] === 'setting') {
+      const on = !!(await body()).on;
+      await setMeta(db, 'scan', on ? '1' : '0');
+      if (!on) await db.prepare(`DELETE FROM file_texts`).run();
+      return json({ ok: true });
+    }
+    if ((await getMeta(db, 'scan')) !== '1') throw new Fail(403, 'Dosya tarama kapalı.');
+    if (p[1] === 'next') return json((await scanNext(env)) || { done: true });
+    if (p[1] === 'image') {
+      const f = await db.prepare(`SELECT id FROM files WHERE id=?`).bind(p[2] || '').first();
+      if (!f) throw new Fail(404, 'Dosya bulunamadı.');
+      const data = await req.text();
+      if (data === 'fail') { await markText(db, f.id, 'skip'); return json({ id: f.id, status: 'skip' }); }
+      if (data.length > 3e6 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(data.slice(0, 200) + '=')) throw new Fail(400, 'Görsel okunamadı.');
+      const text = await aiCall(() => readImage(env, data));
+      return json({ id: f.id, status: await saveText(db, f.id, text) });
+    }
+  }
+  if (p[0] === 'push' && m === 'POST') {
+    const b = await body();
+    if (p[1] === 'sub') {
+      const x = { endpoint: String(b.endpoint || ''), p256dh: String(b.p256dh || ''), auth: String(b.auth || '') };
+      if (!validSub(x)) throw new Fail(400, 'Bu tarayıcının bildirim servisi desteklenmiyor.');
+      await db.prepare(`INSERT OR REPLACE INTO push_subs VALUES (?,?,?,?,?)`).bind(await sha(x.endpoint), x.endpoint, x.p256dh, x.auth, now()).run();
+      await setMeta(db, 'push_origin', url.origin);
+      return json({ ok: true });
+    }
+    if (p[1] === 'unsub') {
+      await db.prepare(`DELETE FROM push_subs WHERE id=?`).bind(await sha(String(b.endpoint || ''))).run();
+      return json({ ok: true });
+    }
+    if (p[1] === 'settings') {
+      const h = Number(b.hour);
+      if (!Number.isInteger(h) || h < 7 || h > 21) throw new Fail(400, 'Geçersiz saat.');
+      await setMeta(db, 'push_hour', h); await setMeta(db, 'push_weekend', b.weekend ? '1' : '0');
+      return json({ ok: true });
+    }
+    if (p[1] === 'test') {
+      const c = await pushAll(db, { title: 'Panelim', body: 'Bildirimler çalışıyor.' }, await sha(String(b.endpoint || '')));
+      if (!c.ok) throw new Fail(502, 'Bildirim gönderilemedi. Kapatıp yeniden açmayı deneyin.');
+      return json({ ok: true });
+    }
+  }
   if (p[0] === 'duties' && m === 'POST') {
     await db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES ('duties',?)`).bind(String((await body()).text || '').trim().slice(0, 6000)).run();
     return json({ ok: true });
@@ -371,6 +528,16 @@ async function handle(req, env) {
       const today = /^\d{4}-\d{2}-\d{2}$/.test(b.today) ? b.today : now().slice(0, 10);
       return json(await (b.id ? analyzeOne(env, String(b.id), today) : analyzeEvery(env, today)));
     }
+    if (p[1] === 'terms') {
+      const q = String(b.q || '').trim().slice(0, 300);
+      if (!q) throw new Fail(400, 'Soru boş.');
+      return json({ terms: await aiCall(() => terms(env, q)) });
+    }
+    if (p[1] === 'answer') {
+      const src = (Array.isArray(b.sources) ? b.sources : []).slice(0, 14);
+      if (!b.q || !src.length) throw new Fail(400, 'Kaynak bulunamadı.');
+      return json(await aiCall(() => answer(env, String(b.q).slice(0, 300), String(b.today || '').slice(0, 10), src)));
+    }
     if (p[1] === 'steps') {
       const text = String(b.text || '').trim().slice(0, 8000);
       if (!text) throw new Fail(400, 'Önce işin nasıl yapıldığını yazın.');
@@ -396,7 +563,9 @@ async function handle(req, env) {
   if (p[0] === 'all' && m === 'GET') {
     const names = [...Object.keys(TABLES), 'cl_checks', 'files', 'reports', 'analyses'];
     const res = await db.batch(names.map((n) => db.prepare(`SELECT * FROM ${n}`)));
-    const out = { name: await getMeta(db, 'name'), ai: (await getMeta(db, 'ai')) !== '0', duties: (await getMeta(db, 'duties')) || '' };
+    const out = { name: await getMeta(db, 'name'), ai: (await getMeta(db, 'ai')) !== '0', duties: (await getMeta(db, 'duties')) || '',
+      push: { key: (await vapid(db)).pub, ...(await pushSettings(db)), subs: (await db.prepare(`SELECT id FROM push_subs`).all()).results.map((x) => x.id) } };
+    out.scan = { on: (await getMeta(db, 'scan')) === '1', list: (await db.prepare(`SELECT file_id, status, tries FROM file_texts`).all()).results };
     names.forEach((n, i) => { out[n] = res[i].results; });
     return json(out);
   }
@@ -442,6 +611,7 @@ async function handle(req, env) {
       db.prepare(`DELETE FROM procedure_checks WHERE procedure_id ${inn}`).bind(ids),
       db.prepare(`UPDATE drafts SET procedure_id=NULL WHERE procedure_id ${inn}`).bind(ids),
       db.prepare(`DELETE FROM procedures WHERE id ${inn}`).bind(ids),
+      db.prepare(`DELETE FROM file_texts WHERE file_id NOT IN (SELECT id FROM files)`),
     ]);
     for (const f of results) await env.FILES.delete(f.id);
     return json({ ok: true });
@@ -468,6 +638,10 @@ async function handle(req, env) {
       if (table === 'tasks' && d.due) {
         // Hesap verebilirlik: son tarih ileri alınırsa say
         await db.prepare(`UPDATE tasks SET postponed = COALESCE(postponed,0)+1 WHERE id=? AND due IS NOT NULL AND due < ?`).bind(p[2], d.due).run();
+      }
+      if (table === 'tasks' && 'remind_at' in d) {
+        // Zaman değişirse yeniden hatırlatılır
+        await db.prepare(`UPDATE tasks SET reminded=0 WHERE id=?1 AND COALESCE(remind_at,'')<>COALESCE(?2,'')`).bind(p[2], d.remind_at).run();
       }
       const cols = Object.keys(d);
       if (cols.length) {
@@ -526,6 +700,20 @@ async function handle(req, env) {
 }
 
 export default {
+  async scheduled(event, env) {
+    const t = await remindTimed(env, event.scheduledTime);
+    if (t.length) console.log('saatli:', t.join(', '));
+    // Taranmamış dosyalar arka planda, dakikada bir tane
+    if ((await getMeta(env.DB, 'scan')) === '1' && (await getMeta(env.DB, 'ai')) !== '0') {
+      const x = await scanNext(env).catch((e) => console.error('tarama', e?.message));
+      if (x) console.log('tarama:', x.status);
+    }
+    // Günlük özet beş dakikada bir yoklanır, günde bir kez gider
+    if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
+      const r = await remind(env, event.scheduledTime);
+      if (r.startsWith('gönderildi') || event.debug) console.log('hatırlatma:', r);
+    }
+  },
   async fetch(req, env) {
     const { pathname } = new URL(req.url);
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
