@@ -15,6 +15,7 @@ const LEAD = { gunluk: 1, haftalik: 4, aylik: 5, uc_aylik: 10, yillik: 15 };
 export function build(d, t, weekend) {
   const out = [], n = (k, one) => (k ? out.push(`${k} ${one}`) : 0);
   const open = d.tasks.filter((x) => x.status !== 'bitti' && x.due);
+  n(d.tasks.filter((x) => x.status !== 'bitti' && x.priority === 'yuksek').length, 'acil iş bekliyor');
   n(open.filter((x) => x.due < t.day).length, 'iş gecikti');
   n(open.filter((x) => x.due === t.day).length, 'işin son günü bugün');
   n(open.filter((x) => diff(x.due, t.day) === 1).length, 'işin son günü yarın');

@@ -384,7 +384,7 @@ async function remind(env, ms) {
   if (!(await db.prepare(`UPDATE meta SET v=?1 WHERE k='push_last' AND v<>?1`).bind(t.day).run()).meta.changes) return 'bugün bakıldı';
   const q = (sql, ...a) => db.prepare(sql).bind(...a), since = new Date(ms - 36 * 36e5).toISOString();
   const r = (await db.batch([
-    q(`SELECT status, due FROM tasks WHERE status<>'bitti' AND due IS NOT NULL`), q(`SELECT id, period FROM cl_lists WHERE deleted_at IS NULL`), q(`SELECT id, list_id FROM cl_items WHERE deleted_at IS NULL`),
+    q(`SELECT status, due, priority FROM tasks WHERE status<>'bitti' AND (due IS NOT NULL OR priority='yuksek')`), q(`SELECT id, period FROM cl_lists WHERE deleted_at IS NULL`), q(`SELECT id, list_id FROM cl_items WHERE deleted_at IS NULL`),
     q(`SELECT item_id, period_key FROM cl_checks WHERE checked_at > ?`, new Date(ms - 400 * 864e5).toISOString()),
     q(`SELECT period_months, (SELECT MAX(created_at) FROM procedure_checks c WHERE c.procedure_id=p.id) AS last FROM procedures p WHERE period_months IS NOT NULL`),
     q(`SELECT name || ' lisansı' AS n, expires AS d FROM programs WHERE expires IS NOT NULL UNION ALL SELECT COALESCE(f.name || ', ','') || x.title, x.valid_until FROM firm_docs x LEFT JOIN firms f ON f.id=x.firm_id WHERE x.valid_until IS NOT NULL`),

@@ -1,5 +1,5 @@
 // Uygulama kabuğunu saklar; veriler (/api) her zaman sunucudan gelir.
-const CACHE = 'panel-v12';
+const CACHE = 'panel-v13';
 const SHELL = ['/', '/style.css', '/theme.js', '/period.js', '/app.js', '/docs.js', '/when.js', '/search.js', '/report.js', '/manifest.webmanifest', '/icons/icon.svg',
   '/fonts/poppins-Regular.woff2', '/fonts/poppins-Medium.woff2', '/fonts/poppins-SemiBold.woff2'];
 self.addEventListener('install', (e) => {

@@ -277,3 +277,8 @@ mark{background:var(--amb-s);color:inherit;border-radius:3px;padding:0 1px;font-
 @media(max-width:600px){.scanb.off{flex-direction:column;align-items:stretch}}
 .fn{display:flex;align-items:center;gap:6px;padding:5px 4px 5px 9px;min-width:0}.fn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}.qclip{padding:0 12px}
 @media(max-width:600px){.quick[data-line] .inl{grid-template-columns:46px 1fr 1fr 1fr}.quick .qclip{padding:0}.quick .inl .mic{gap:5px}}
+.qp{display:flex;gap:8px;margin-top:8px}.qp button{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:9px;border:1px solid var(--line);font-size:13px;color:var(--mute)}.qp svg{width:15px;height:15px}
+.qp button[aria-pressed=true]{background:var(--acc-soft);border-color:var(--acc);color:var(--acc-text);font-weight:500}.qp button[data-v=yuksek][aria-pressed=true]{background:var(--red-s);border-color:var(--red);color:var(--red)}
+.flag[aria-pressed=true]{color:var(--red)!important}.flag[aria-pressed=true] svg{fill:currentColor}
+.rvt input[type=checkbox]{width:22px;height:22px;min-width:0;accent-color:var(--red)}
+@media(max-width:600px){.qp button{flex:1;justify-content:center;height:40px}}
