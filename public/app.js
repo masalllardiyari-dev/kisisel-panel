@@ -179,6 +179,17 @@ function confirmBox(title, text, fn, btn = 'Sil') {
   $('form', dlg).onsubmit = (e) => { e.preventDefault(); dlg.close(); run(fn, btn === 'Sil' ? 'Silindi' : ''); };
   if (!dlg.open) dlg.showModal();
 }
+// Dosyaları bir kayda yükler; kayıt durur, yüklenemeyen dosyanın adı söylenir
+const MAXF = 20 * 1024 * 1024;
+const tooBig = (fs) => { const b = fs.find((f) => f.size > MAXF); if (b) throw new Error(`${b.name} 20 MB sınırını aşıyor.`); };
+async function sendFiles(owner, id, fs) {
+  const bad = [];
+  for (const [i, f] of fs.entries()) {
+    toast(fs.length > 1 ? `Dosya yükleniyor ${i + 1}/${fs.length}` : 'Dosya yükleniyor');
+    try { await api(`files?owner=${owner}&id=${id}`, 'POST', f, { 'content-type': f.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name) }); } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+  }
+  if (bad.length) setTimeout(() => toast(`Kayıt eklendi ama dosya yüklenemedi. ${bad[0]}`, true), 2400);
+}
 // Tablo satırı için ekle/düzenle formu
 function crud(table, id, title, fields, delText, extra = {}, after) {
   const row = id ? find(table, id) : extra.row || {};
@@ -186,12 +197,14 @@ function crud(table, id, title, fields, delText, extra = {}, after) {
   try { raw = JSON.parse(row.raw || 'null'); } catch { /* yok say */ }
   form({
     hint: raw ? `<div class="hint"><p>Yapay zekâ yazımı düzeltti. Sizin yazdığınız: “${esc([raw.title, raw.description].filter(Boolean).join(' / '))}”</p><button type="button" class="btn sm" data-raw>Benim yazdığımı kullan</button></div>` : '',
-    after: table === 'tasks' && id ? '<button type="button" class="btn sm splitb" data-split>Bu kayıtta birden fazla iş var, ayır</button>' : '',
+    after: (table === 'tasks' && id ? '<button type="button" class="btn sm splitb" data-split>Bu kayıtta birden fazla iş var, ayır</button>' : '') + (id && ['tasks', 'orders'].includes(table) && hasFile(table, id) ? `<div style="margin:-2px 0 14px">${fileBox(table, id, false)}</div>` : ''),
     title: id ? `${title} düzenle` : `Yeni ${title.toLocaleLowerCase('tr')}`, fields, row,
-    save: async (d) => {
+    save: async ({ files = [], ...d }) => {
+      tooBig(files);
       if (table === 'tasks' && id) d.raw = null;
       if (AIT.includes(table)) d.ai = d.category_id && row.ai && row.category_id === d.category_id ? 1 : 0;
       const r = await api(`t/${table}${id ? '/' + id : ''}`, id ? 'PUT' : 'POST', { ...(id ? {} : extra.fixed), ...(extra.map ? extra.map(d) : d) });
+      if (files.length) await sendFiles(table, r.id, files);
       if (extra.saved) await extra.saved(r);
       await reload();
       if (after && !id) after(r.id);
@@ -231,7 +244,7 @@ const FORMS = {
     { k: 'name', l: 'Firma adı', req: 1, w: 1 }, { k: 'contact', l: 'İlgili kişi' }, { k: 'phone', l: 'Telefon', t: 'tel' }, { k: 'email', l: 'E-posta', t: 'email' }, { k: 'note', l: 'Not', t: 'area', w: 1 },
   ], 'Firmanın tüm belgeleri ve dosyaları da kalıcı olarak silinir.', {}, (nid) => { location.hash = '#/firmalar/' + nid; }),
   task: (id, preset) => crud('tasks', id, 'İş', [
-    { k: 'title', l: 'İş', t: 'area', req: 1, w: 1 }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 },
+    { k: 'title', l: 'İş', t: 'area', req: 1, w: 1 }, { k: 'description', l: 'Açıklama', t: 'area', w: 1 }, { k: 'files', l: 'Dosya veya fotoğraf ekle', t: 'file', w: 1 },
     catF('tasks'), { k: 'priority', l: 'Öncelik', t: 'sel', req: 1, def: 'normal', opts: pick(PRI) },
     { k: 'remind_at', l: 'Hatırlatma günü ve saati', t: 'dt' }, { k: 'due', l: 'Son tarih', t: 'date' }, { k: 'status', l: 'Durum', t: 'sel', req: 1, def: 'yapilacak', opts: pick(TST) },
     ...((id && find('tasks', id).status === 'bitti') ? [{ k: 'done_at', l: 'Yapıldığı zaman', t: 'dt', req: 1 }] : []),
@@ -264,7 +277,7 @@ const FORMS = {
     });
   },
   order: (id, preset, saved) => crud('orders', id, 'Sipariş', [
-    { k: 'product', l: 'Ürün / hizmet', req: 1, w: 1 }, { k: 'reason', l: 'Gerekçe', t: 'area', w: 1 },
+    { k: 'product', l: 'Ürün / hizmet', req: 1, w: 1 }, { k: 'reason', l: 'Gerekçe', t: 'area', w: 1 }, { k: 'files', l: 'Dosya veya fotoğraf ekle', t: 'file', w: 1 },
     { k: 'quantity', l: 'Adet / miktar' }, { k: 'supplier', l: 'Firma' }, { k: 'amount', l: 'Tutar', t: 'money' },
     { k: 'currency', l: 'Para birimi', t: 'sel', req: 1, def: 'TRY', opts: pick({ TRY: 'TL', USD: 'Dolar', EUR: 'Euro', GBP: 'Sterlin' }) },
     { k: 'order_date', l: 'Tarih', t: 'date', def: isoDay() }, { k: 'status', l: 'Durum', t: 'sel', req: 1, def: 'talep', opts: pick(OST) },
@@ -311,8 +324,13 @@ const canRec = () => S.ai && navigator.mediaDevices?.getUserMedia && window.Medi
 const MIC = `${ic('mic')}<span class="ml">Anlat</span>`;
 const micBtn = () => (canRec() ? `<button type="button" class="btn mic" data-act="mic" aria-label="Sesle yaz" title="Sesle yaz">${MIC}</button>` : '');
 const grow = (t) => { if (t?.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 220) + 'px'; };
+// Hızlı girişte seçilen, henüz kaydedilmemiş dosyalar
+let QF = [];
+const qfHtml = () => QF.map((f, i) => `<span class="file"><span class="fn">${ic('clip')}<span>${esc(f.name)}</span></span><button type="button" data-act="qfx" data-i="${i}" aria-label="${esc(f.name)} dosyasını çıkar">${ic('x')}</button></span>`).join('');
+const drawQF = () => { const e = $('#qf'); if (e) { e.innerHTML = qfHtml(); e.hidden = !QF.length; } };
 // Tek satır hızlı giriş: Enter ile kaydeder, ayrıntı isteğe bağlı
-const quickLine = (st) => `<form class="card quick" data-line="${st}"><div class="inl"><textarea class="line" rows="1" name="title" required maxlength="1500" autocomplete="off" enterkeyhint="done" placeholder="${st === 'bitti' ? 'Ne yaptın?' : 'Örn. yarın 14:30 servisi ara'}" aria-label="${st === 'bitti' ? 'Yaptığım iş' : 'Yapılacak iş'}"></textarea>${micBtn()}<button type="button" class="btn" data-act="qmore" aria-expanded="false">Ayrıntı</button><button class="btn p">${ic('plus')}Ekle</button></div>
+const quickLine = (st) => `<form class="card quick" data-line="${st}"><div class="inl"><textarea class="line" rows="1" name="title" required maxlength="1500" autocomplete="off" enterkeyhint="done" placeholder="${st === 'bitti' ? 'Ne yaptın?' : 'Örn. yarın 14:30 servisi ara'}" aria-label="${st === 'bitti' ? 'Yaptığım iş' : 'Yapılacak iş'}"></textarea><label class="btn upb qclip" title="Dosya ekle">${ic('clip')}<input type="file" multiple data-qf="1" aria-label="Dosya ekle" accept="${ACC}"></label>${micBtn()}<button type="button" class="btn" data-act="qmore" aria-expanded="false">Ayrıntı</button><button class="btn p">${ic('plus')}Ekle</button></div>
+  <div class="files" id="qf" ${QF.length ? '' : 'hidden'}>${qfHtml()}</div>
   <div class="qd fgrid" hidden>${field({ k: 'description', l: 'Açıklama', t: 'area', w: 1 })}${st === 'bitti' ? field({ k: 'done_at', l: 'Ne zaman, boşsa şimdi', t: 'dt' }) : field({ k: 'remind_at', l: 'Hatırlat', t: 'dt' }) + field({ k: 'due', l: 'Son tarih', t: 'date' })}${field(catF('tasks'))}</div></form>`;
 const eb = (act, id, l = 'Düzenle', icon = 'edit') => `<button class="ib s" data-act="${act}" data-id="${id}" aria-label="${l}" title="${l}">${ic(icon)}</button>`;
 
@@ -508,9 +526,10 @@ async function askAI() {
 }
 // ---------- Dosya tarama: açıkken sırayla ilerler ----------
 let scanning = false;
-const scanLeft = () => { const d = new Map(S.scan.list.map((x) => [x.file_id, x])); return S.files.filter((f) => !d.has(f.id)); };
+const scanLeft = () => { const d = new Map(S.scan.list.map((x) => [x.file_id, x])); return S.files.filter((f) => !d.has(f.id) || d.get(f.id).status === 'pages'); };
+const isPages = (f) => S.scan.list.some((x) => x.file_id === f.id && x.status === 'pages');
 function scanText() {
-  const l = S.scan.list, n = S.files.length, ok = l.filter((x) => x.status === 'ok').length, bad = l.filter((x) => x.status !== 'ok').length, left = scanLeft().length;
+  const l = S.scan.list, n = S.files.length, ok = l.filter((x) => x.status === 'ok').length, bad = l.filter((x) => !['ok', 'pages'].includes(x.status)).length, left = scanLeft().length;
   return !n ? 'Henüz dosya yüklenmemiş.' : `${n} dosyadan ${ok} tanesi aranabilir.${left ? ` ${left} dosya sırada${scanning ? ', taranıyor' : ''}.` : ''}${bad ? ` ${bad} dosyada okunabilir yazı bulunamadı.` : ''}`;
 }
 const showScan = () => { const e = $('#scanst'); if (e && S) e.textContent = scanText(); };
@@ -520,14 +539,40 @@ async function smallJpeg(f) {
   const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.82);
 }
+// Taranmış PDF'nin ilk sayfalarını görüntüye çevirip okutur
+const PDF_PAGES = 10;
+async function readPdfPages(f) {
+  const lib = await import('/vendor/pdf.min.mjs');
+  lib.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.mjs';
+  const buf = await (await fetch('/api/files/' + f.id, { credentials: 'same-origin' })).arrayBuffer();
+  const task = lib.getDocument({ data: buf, isEvalSupported: false }), doc = await task.promise, out = [];
+  try {
+    for (let i = 1; i <= Math.min(doc.numPages, PDF_PAGES); i++) {
+      if (!S?.scan.on) return null;
+      const pg = await doc.getPage(i), v0 = pg.getViewport({ scale: 1 }), v = pg.getViewport({ scale: Math.min(3, 1600 / Math.max(v0.width, v0.height)) }), c = document.createElement('canvas');
+      c.width = Math.round(v.width); c.height = Math.round(v.height);
+      await pg.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+      const { text } = await api('scan/page', 'POST', new Blob([c.toDataURL('image/jpeg', 0.82)], { type: 'text/plain' }));
+      out.push(text); c.width = 0;
+    }
+  } finally { task.destroy(); }
+  return out.join('\n\n');
+}
 async function scanLoop() {
   if (scanning || !S?.scan.on || !S.ai) return;
   scanning = true; showScan();
-  const put = (x) => { if (S && !S.scan.list.some((y) => y.file_id === x.id)) S.scan.list.push({ file_id: x.id, status: x.status }); showScan(); };
+  const put = (x) => { if (!S) return; const o = S.scan.list.find((y) => y.file_id === x.id); if (o) o.status = x.status; else S.scan.list.push({ file_id: x.id, status: x.status }); showScan(); };
   try {
     while (S?.scan.on && !document.hidden) {
-      const im = scanLeft().find(isImg), doc = scanLeft().some((f) => !isImg(f));
-      if (doc) { const x = await api('scan/next', 'POST', {}); if (x.done) { if (!im) break; } else { put(x); continue; } }
+      const im = scanLeft().find(isImg), doc = scanLeft().some((f) => !isImg(f) && !isPages(f)), pd = scanLeft().find(isPages);
+      if (doc) { const x = await api('scan/next', 'POST', {}); if (x.done) { if (!im && !pd) break; } else { put(x); continue; } }
+      if (!im && pd) {
+        let text = '';
+        try { text = await readPdfPages(pd); } catch (e) { if (/sınır|yanıt vermiyor|Bağlantı|Oturum/.test(e.message)) throw e; /* bozuk veya şifreli PDF: boş sayılır */ }
+        if (text == null) break;
+        put(await api('scan/text/' + pd.id, 'POST', { text }));
+        continue;
+      }
       if (!im) break;
       let data = 'fail';
       try { data = await smallJpeg(im); } catch { /* bu cihaz görseli açamadı */ }
@@ -837,10 +882,10 @@ async function bulkFiles(fs) {
 
 const PAGES = {
   arama: {
-    top: () => head('Gelişmiş Arama', 'Tüm kayıtlarınızda ve dosyaların içinde arar.', '')
+    top: () => head('Gelişmiş Arama', 'İşler, prosedürler, firmalar, teklifler, siparişler, programlar ve hepsinin dosyalarında arar.', '')
       + `<form class="card quick" data-find="1"><div class="inl"><input type="search" name="title" data-f="aq" value="${esc(F.aq)}" placeholder="Kelime yazın veya soru sorun" aria-label="Gelişmiş arama" autocomplete="off" enterkeyhint="search">${S.ai ? `<button class="btn p" ${F.busy ? 'disabled' : ''}>${ic('spark')}${F.busy ? 'Aranıyor' : 'Yapay zekâya sor'}</button>` : ''}</div></form>
       <details class="card filt" ${F.af || F.at ? 'open' : ''}><summary>Tarih aralığı</summary><div class="rng"><input type="date" data-f="af" value="${F.af || ''}" aria-label="Başlangıç"><span>–</span><input type="date" data-f="at" value="${F.at || ''}" aria-label="Bitiş"></div></details>
-      <section class="card scanb ${S.scan.on ? '' : 'off'}"><div class="t"><b>Dosyaların içinde ara</b><p class="mute small" id="scanst">${S.scan.on ? scanText() : 'Yüklediğiniz PDF, Word, Excel ve fotoğrafların içindeki yazılar da aranır. Bunun için dosyalar Cloudflare yapay zekâsıyla okunur ve yazıları panelin veritabanında saklanır.'}</p></div>${S.ai ? `<button class="btn sm ${S.scan.on ? '' : 'p'}" data-act="scantog">${S.scan.on ? 'Kapat' : 'Dosyaları tara'}</button>` : '<span class="mute small">Yapay zekâ kapalı</span>'}</section>`,
+      <section class="card scanb ${S.scan.on ? '' : 'off'}"><div class="t"><b>Dosyaların içinde ara</b><p class="mute small" id="scanst">${S.scan.on ? scanText() : 'Kapalı. Açarsanız işlere, prosedürlere, firmalara, tekliflere ve programlara eklediğiniz tüm dosyaların içindeki yazılar da aranır. Dosyalar Cloudflare yapay zekâsıyla okunur.'}</p></div>${S.ai ? `<button class="btn sm ${S.scan.on ? '' : 'p'}" data-act="scantog">${S.scan.on ? 'Kapat' : 'Dosyaları tara'}</button>` : '<span class="mute small">Yapay zekâ kapalı</span>'}</section>`,
     list: () => {
       const q = (F.aq || '').trim(), t = Search.tokens(q), a = FS.ans;
       const ans = a ? `<section class="card ans"><div class="ch"><h2>${esc(a.q)}</h2><div class="r"><button class="ib s" data-act="ansf" aria-label="Yanıtı kapat">${ic('x')}</button></div></div><p class="pre">${esc(a.text)}</p>${a.src.length ? `<h3>Dayandığı kayıtlar</h3>${a.src.map((x) => hitRow(x, a.t)).join('')}` : ''}</section>` : '';
@@ -1017,7 +1062,7 @@ const PAGES = {
       const n = AIT.reduce((a, t) => a + S[t].filter(noCat).length, 0);
       b = `<section class="card"><div class="row" style="align-items:center"><div class="t"><b>Yapay zekâ</b><div class="meta">Yazım hatalarını düzeltir, kategori seçer, sesinizi yazıya çevirir ve faaliyet özetini yazar.</div></div><button class="btn sm" data-act="aitog" role="switch" aria-checked="${S.ai}">${S.ai ? 'Açık' : 'Kapalı'}</button></div>
         <div class="row" style="align-items:center"><div class="t"><b>Kategorisiz kayıtlar</b><div class="meta">${n ? `${n} kayıt bekliyor.` : 'Bekleyen kayıt yok.'}</div></div>${n && S.ai ? `<button class="btn sm" data-act="aiall" ${F.busy ? 'disabled' : ''}>${F.busy ? 'Çalışıyor' : 'Sınıflandır'}</button>` : ''}</div>
-        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Prosedür yazdırırken dokümanın adı, başlıkları, notlarınız ve yazılmış bölümleri de gider. Program iş akışını adımlara çevirirken yazdığınız anlatım gider. Prosedür analizinde o dokümanın dosya metni ile kanıtların adı, tarihi ve notu gider. Gelişmiş aramada dosya taramasını açarsanız yüklediğiniz tüm dosyaların içeriği, arama kutusundan yapay zekâya sorarsanız sorunuz ve ilgili kayıtlar (tutarlar dahil) gider. Bunları kullanmazsanız kanıt dosyalarının içi, diğer dosyalar ve teklif tutarları gönderilmez. Panel şifreniz hiçbir zaman gönderilmez.</div></div></div>
+        <div class="row"><div class="t"><b>Neler gönderilir</b><div class="desc">Kaydın başlığı ve açıklaması, mikrofonla kaydettiğiniz ses (saklanmaz), rapora sorduğunuz soru, kategori adları, elle kategori seçtiğiniz son 20 kaydın başlığı ve raporda dönemin iş, prosedür, sipariş ve kontrol adları Cloudflare Workers AI'a gider. Prosedür yazdırırken dokümanın adı, başlıkları, notlarınız ve yazılmış bölümleri de gider. Program iş akışını adımlara çevirirken yazdığınız anlatım gider. Prosedür analizinde o dokümanın dosya metni ile kanıtların adı, tarihi ve notu gider. Gelişmiş aramadaki dosya taraması açıkken yüklediğiniz tüm dosyaların içeriği, arama kutusundan yapay zekâya sorarsanız sorunuz ve ilgili kayıtlar (tutarlar dahil) gider. Dosya taramasını Gelişmiş Arama sayfasından kapatabilirsiniz. Panel şifreniz hiçbir zaman gönderilmez.</div></div></div>
         <div class="row"><div class="t"><b>Nasıl öğrenir</b><div class="desc">Yanlış seçilen kategoriyi düzelttiğinizde sonraki seçimlerde örnek alınır.</div></div></div></section>`;
     } else {
       b = `<section class="card">${[['Ad', S.name ? esc(S.name) : 'Belirtilmedi', '<button class="btn sm" data-act="name">Değiştir</button>'],
@@ -1173,7 +1218,7 @@ function reviewItems(items, text, { warn = '', orig = null } = {}) {
     return f;
   };
   dlg.innerHTML = `<form><div class="dh"><h2></h2><button type="button" class="ib s" data-close aria-label="Kapat">${ic('x')}</button></div>
-    <div class="db"><div class="err" role="alert">${esc(warn)}</div><div class="rvs"></div><details class="said"><summary>${orig ? 'Ayırmadan önceki metin' : 'Söylediğiniz metin'}</summary><p>${esc(text)}</p></details></div>
+    <div class="db"><div class="err" role="alert">${esc(warn)}</div><div class="rvs"></div>${!orig && QF.length ? `<p class="mute small" style="margin-bottom:8px">Seçtiğiniz ${QF.length} dosya ilk işe eklenecek.</p>` : ''}<details class="said"><summary>${orig ? 'Ayırmadan önceki metin' : 'Söylediğiniz metin'}</summary><p>${esc(text)}</p></details></div>
     <div class="df"><button type="button" class="btn" data-close>Vazgeç</button><button class="btn p"></button></div></form>`;
   const el = $('form', dlg), box = $('.rvs', el), all = () => [...box.children], sub = $('.btn.p', el), ta = (f) => $('[name=t]', f);
   const count = () => {
@@ -1217,6 +1262,7 @@ function reviewItems(items, text, { warn = '', orig = null } = {}) {
         }
         const data = { title, ...(k === 'yapildi' ? { status: 'bitti', done_at: at.toISOString() } : { status: 'yapilacak', done_at: null, due: d || (ra ? isoDay(ra) : ''), remind_at: ra ? ra.toISOString() : null }) };
         const r = orig && first ? await api('t/tasks/' + orig.id, 'PUT', { ...data, description: null, raw: null, category_id: null, ai: 0 }) : await api('t/tasks', 'POST', { priority: 'normal', ...data });
+        if (first && !orig && QF.length) { const fs = QF; QF = []; await sendFiles('tasks', r.id, fs); }
         first = false;
         // Yarıda hata olursa eklenenler ikinci denemede tekrar eklenmesin
         ids.push(r.id); n++; f.remove();
@@ -1283,6 +1329,7 @@ async function startRec() {
   drawMic();
 }
 const ACT = {
+  qfx: (d) => { QF.splice(Number(d.i), 1); drawQF(); },
   ansf: () => { FS.ans = null; render(); },
   scantog: () => {
     const set = async (on) => { await api('scan/setting', 'POST', { on }); await refresh(); if (on) scanLoop(); else FS.files = []; };
@@ -1427,6 +1474,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target, d = el.dataset;
+  if (d.qf && el.files.length) { run(() => { const n = [...el.files]; el.value = ''; tooBig(n); QF.push(...n); drawQF(); }); return; }
   if (d.bulk && el.files.length) { const fs = [...el.files]; run(() => bulkFiles(fs)); }
   if (d.listfile && el.files[0]) el.files[0].text().then((t) => { $('dialog [name=text]').value = t; });
   if (d.jump) {
@@ -1442,8 +1490,7 @@ document.addEventListener('change', (e) => {
   if (d.stage) run(async () => { await api('t/folders/' + d.stage, 'PUT', { stage: el.value }); await refresh(); }, 'Aşama güncellendi');
   if (d.up && el.files.length) run(async () => {
     const fs = [...el.files];
-    const big = fs.find((f) => f.size > 20 * 1024 * 1024);
-    if (big) throw new Error(`${big.name} 20 MB sınırını aşıyor.`);
+    tooBig(fs);
     toast('Dosya yükleniyor');
     try {
       for (const f of fs) await api(`files?owner=${d.up}&id=${d.id}`, 'POST', f, { 'content-type': f.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name) });
@@ -1483,6 +1530,7 @@ document.addEventListener('submit', (e) => {
     let at = null;
     run(async () => {
       let r;
+      const fs = QF;
       try {
         if (st !== 'bitti') {
           at = el.remind_at.value ? new Date(el.remind_at.value) : when(title);
@@ -1491,7 +1539,8 @@ document.addEventListener('submit', (e) => {
         r = await api('t/tasks', 'POST', { title, description: el.description.value, category_id: cid, priority: 'normal', status: st,
           ...(st === 'bitti' ? { done_at: el.done_at.value ? new Date(el.done_at.value).toISOString() : new Date().toISOString() } : { due: el.due.value || (at ? isoDay(at) : ''), remind_at: at ? at.toISOString() : null }) });
       } finally { delete f.dataset.busy; }
-      f.reset(); $('.qd', f).hidden = true;
+      QF = []; f.reset(); $('.qd', f).hidden = true;
+      if (fs.length) await sendFiles('tasks', r.id, fs);
       await refresh(); $('form.quick [name=title]')?.focus({ preventScroll: true });
       if (at) pushHint();
       aiCat('tasks', r.id, true);
@@ -1549,13 +1598,13 @@ document.addEventListener('touchend', swEnd); document.addEventListener('touchca
 document.addEventListener('click', (e) => { if (!e.target.closest('.swdel') && (Date.now() - noClick < 350 || swOpen?.contains(e.target))) { e.stopPropagation(); e.preventDefault(); swClose(); } }, true);
 addEventListener('hashchange', () => {
   flushDraft(); swOpen = null;
-  rec?.cancel();
+  rec?.cancel(); QF = [];
   if (location.hash === '#/arama') setTimeout(() => { scanLoop(); if (F.aq) askFiles(); }, 0); if (dlg.open) dlg.close(); render(); });
 // Uygulama öne gelince diğer cihazdaki değişiklikleri al
 let hid = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hid = Date.now(); flushTrash(true); flushDraft(); }
-  else if (S && !dlg.open && !rec && Date.now() - hid > 36e5 && !$('form.quick [name=title]')?.value) location.reload();
+  else if (S && !dlg.open && !rec && !QF.length && Date.now() - hid > 36e5 && !$('form.quick [name=title]')?.value) location.reload();
   else if (S && !dlg.open && Date.now() - hid > 30000) run(async () => { if (!['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) await refresh(); });
 });
 

@@ -16,7 +16,7 @@ Kişisel iş takip paneli. Kullanıcı Türkçe konuşur, teknik ayrıntı istem
 - `programs.flows` iş akışlarını JSON olarak tutar: `[{h, s:[adım]}]`. Panel şifre kasası değildir, şifre alanı ekleme; `noSecret` açık şifreyi reddeder.
 - `firms` ve `firm_docs`: firma belgeleri. Teklif ve siparişler firma adına göre eşleşip aynı sayfada görünür.
 - Bildirim: `src/push.js` (Web Push), `src/remind.js` (ne hatırlatılacağı). `scheduled` her dakika çalışır: `tasks.remind_at` zamanı gelen iş hemen (bir kez, `reminded`), günlük özet `push_last` ile günde bir kez gider. `public/when.js` yazıdan saat bulur. `vapid` anahtarı `meta` içindedir; değişirse tüm cihazların bildirimi yeniden açması gerekir, silme.
-- Gelişmiş arama: `public/search.js` ekranda ve sunucuda ortak arama kuralı. `file_texts` dosyalardan okunan yazıları tutar, yalnızca `scan` ayarı açıksa dolar, kapatılınca silinir. Görseller cihazda küçültülüp gönderilir, diğer dosyaları `scanNext` okur (dakikada bir de arka planda).
+- Gelişmiş arama: `public/search.js` ekranda ve sunucuda ortak arama kuralı. `file_texts` dosyalardan okunan yazıları tutar, yalnızca `scan` ayarı açıksa dolar (varsayılan açık), kapatılınca silinir. Yazısı olmayan PDF `pages` durumuna düşer, ekranda `public/vendor/pdf.min.mjs` ile sayfa sayfa okunur. Görseller cihazda küçültülüp gönderilir, diğer dosyaları `scanNext` okur (dakikada bir de arka planda).
 - Ekran, sunucudan gelmeyen tabloları boş sayar (`NEED`). Yeni tablo eklenince bu listeye de ekle.
 - `public/docs.js`: doküman listesi okuma, dosya adından doküman bulma, Word üretimi.
 - `test/`: sahte yapay zekâyla telefon testi, yayına girmez.

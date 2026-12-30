@@ -83,8 +83,10 @@ const MIGRATIONS = {
   8: [`ALTER TABLE tasks ADD COLUMN remind_at TEXT`, `ALTER TABLE tasks ADD COLUMN reminded INTEGER DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS tasks_remind ON tasks (remind_at) WHERE reminded=0 AND remind_at IS NOT NULL`],
   9: [`CREATE TABLE IF NOT EXISTS file_texts (file_id TEXT PRIMARY KEY, status TEXT, tries INTEGER DEFAULT 0, text TEXT, norm TEXT, updated_at TEXT)`],
+  // Yazısı bulunamayan PDF'ler bu sürümde sayfa görüntüsünden yeniden okunur
+  10: [`DELETE FROM file_texts WHERE status='empty'`],
 };
-const VERSION = 9;
+const VERSION = 10;
 async function migrate(db, from) {
   for (let v = from + 1; v <= VERSION; v++) {
     for (const q of MIGRATIONS[v]) {
@@ -317,7 +319,10 @@ async function scanNext(env) {
   try { const x = await env.AI.toMarkdown({ name: f.name, blob: new Blob([data], { type: f.mime }) }); res = Array.isArray(x) ? x[0] : x; } catch (e) { console.error('tarama', e?.message); }
   if (!res || res.format === 'error') { await markText(db, f.id, 'fail'); return { id: f.id, status: 'fail' }; }
   // Dönüştürücünün eklediği belge bilgileri aramayı kirletmesin
-  return { id: f.id, status: await saveText(db, f.id, String(res.data || '').replace(/^#\s*[^\n]*\.(pdf|docx|xlsx)\s*\n/i, '').replace(/##\s*Metadata[\s\S]*?(?=\n##\s|$)/i, '').replace(/^#+\s*(Contents|Page \d+)\s*$/gim, '')) };
+  const plain = String(res.data || '').replace(/^#\s*[^\n]*\.(pdf|docx|xlsx)\s*\n/i, '').replace(/##\s*Metadata[\s\S]*?(?=\n##\s|$)/i, '').replace(/^#+\s*(Contents|Page \d+)\s*$/gim, '').trim();
+  // Taranmış PDF: yazı yok, sayfaları ekranda görüntüye çevrilip okunacak
+  if (plain.length < 40 && /\.pdf$/i.test(f.name)) { await markText(db, f.id, 'pages'); return { id: f.id, status: 'pages' }; }
+  return { id: f.id, status: await saveText(db, f.id, plain) };
 }
 async function searchFiles(db, b) {
   const list = (Array.isArray(b.terms) ? b.terms : []).flatMap((t) => Search.tokens(t)).filter((x, i, a) => a.indexOf(x) === i).slice(0, 8);
@@ -457,8 +462,18 @@ async function handle(req, env) {
       if (!on) await db.prepare(`DELETE FROM file_texts`).run();
       return json({ ok: true });
     }
-    if ((await getMeta(db, 'scan')) !== '1') throw new Fail(403, 'Dosya tarama kapalı.');
+    if ((await getMeta(db, 'scan')) === '0') throw new Fail(403, 'Dosya tarama kapalı.');
     if (p[1] === 'next') return json((await scanNext(env)) || { done: true });
+    if (p[1] === 'text') {
+      const b = await body(), f = await db.prepare(`SELECT id FROM files WHERE id=?`).bind(p[2] || '').first();
+      if (!f) throw new Fail(404, 'Dosya bulunamadı.');
+      return json({ id: f.id, status: await saveText(db, f.id, b.text) });
+    }
+    if (p[1] === 'page') {
+      const data = await req.text();
+      if (data.length > 3e6 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(data.slice(0, 200) + '=')) throw new Fail(400, 'Sayfa okunamadı.');
+      return json({ text: await aiCall(() => readImage(env, data)) });
+    }
     if (p[1] === 'image') {
       const f = await db.prepare(`SELECT id FROM files WHERE id=?`).bind(p[2] || '').first();
       if (!f) throw new Fail(404, 'Dosya bulunamadı.');
@@ -565,7 +580,7 @@ async function handle(req, env) {
     const res = await db.batch(names.map((n) => db.prepare(`SELECT * FROM ${n}`)));
     const out = { name: await getMeta(db, 'name'), ai: (await getMeta(db, 'ai')) !== '0', duties: (await getMeta(db, 'duties')) || '',
       push: { key: (await vapid(db)).pub, ...(await pushSettings(db)), subs: (await db.prepare(`SELECT id FROM push_subs`).all()).results.map((x) => x.id) } };
-    out.scan = { on: (await getMeta(db, 'scan')) === '1', list: (await db.prepare(`SELECT file_id, status, tries FROM file_texts`).all()).results };
+    out.scan = { on: (await getMeta(db, 'scan')) !== '0', list: (await db.prepare(`SELECT file_id, status, tries FROM file_texts`).all()).results };
     names.forEach((n, i) => { out[n] = res[i].results; });
     return json(out);
   }
@@ -704,7 +719,7 @@ export default {
     const t = await remindTimed(env, event.scheduledTime);
     if (t.length) console.log('saatli:', t.join(', '));
     // Taranmamış dosyalar arka planda, dakikada bir tane
-    if ((await getMeta(env.DB, 'scan')) === '1' && (await getMeta(env.DB, 'ai')) !== '0') {
+    if ((await getMeta(env.DB, 'scan')) !== '0' && (await getMeta(env.DB, 'ai')) !== '0') {
       const x = await scanNext(env).catch((e) => console.error('tarama', e?.message));
       if (x) console.log('tarama:', x.status);
     }

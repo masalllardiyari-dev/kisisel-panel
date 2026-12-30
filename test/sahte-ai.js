@@ -1,5 +1,5 @@
 import app from '../src/index.js';
-const AI={async toMarkdown(f){const t=await f.blob.text();return /BOZUK/.test(t)?{name:f.name,format:'error',error:'x'}:{name:f.name,format:'markdown',tokens:9,data:'İMHA METNİ '+t+' '.repeat(5)+'Diskler imha edilmeden önce envantere işlenir ve tutanak imzalanır.'}},async run(model,o){
+const AI={async toMarkdown(f){const t=await f.blob.text();if(/TARANMIS/.test(t))return{name:f.name,format:'markdown',tokens:0,data:'# x.pdf\n## Metadata\n- PDFFormatVersion=1.4\n\n## Contents\n### Page 1\n'};return /BOZUK/.test(t)?{name:f.name,format:'error',error:'x'}:{name:f.name,format:'markdown',tokens:9,data:'İMHA METNİ '+t+' '.repeat(5)+'Diskler imha edilmeden önce envantere işlenir ve tutanak imzalanır.'}},async run(model,o){
  if(/whisper/.test(model)){const b=atob(o.audio);if(b.slice(0,4)!=='RIFF'||b.length<16000)throw new Error('bad audio');return{text:' Ayşe Örnek LED ekranında HDMI kablosunu değiştirdik. '}}
  if(Array.isArray(o.messages[0].content)){const g=o.messages[0].content[1].image_url.url;globalThis.gorsel=g.length;return{choices:[{message:{content:/^data:image\/jpeg;base64,/.test(g)?'SERİ NO: ZX-4471\nGörsel: Bir cihaz etiketi.':''}}]}}
  const s=o.messages[0].content,u=o.messages[1].content;await new Promise(r=>setTimeout(r,400));const c=t=>({choices:[{message:{content:t}}]});

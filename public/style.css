@@ -275,3 +275,5 @@ mark{background:var(--amb-s);color:inherit;border-radius:3px;padding:0 1px;font-
 @media(max-width:600px){.quick[data-find] .inl{grid-template-columns:1fr}}
 .scanb+#list{margin-top:14px}
 @media(max-width:600px){.scanb.off{flex-direction:column;align-items:stretch}}
+.fn{display:flex;align-items:center;gap:6px;padding:5px 4px 5px 9px;min-width:0}.fn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}.qclip{padding:0 12px}
+@media(max-width:600px){.quick[data-line] .inl{grid-template-columns:46px 1fr 1fr 1fr}.quick .qclip{padding:0}.quick .inl .mic{gap:5px}}
